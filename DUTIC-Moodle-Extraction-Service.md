@@ -1,218 +1,119 @@
-# DUTIC Moodle Extraction Service
+# UNSA Moodle iCal Calendar URL Subscription and Ingestion Engine
 
 ## Table of Contents
-* [Overview & Academic Motivation](#overview--academic-motivation)
-* [Extraction & Session Lifecycle Sequence](#extraction--session-lifecycle-sequence)
-* [Layered Web Server Implementation](#layered-web-server-implementation)
-  * [Controller Layer: DUTIC Moodle Router](#controller-layer-dutic-moodle-router)
-  * [Service Layer: Internal AJAX Batch Connector](#service-layer-internal-ajax-batch-connector)
-  * [Storage Layer: Unified Coursework Models](#storage-layer-unified-coursework-models)
-* [Endpoint Contracts & Data Specifications](#endpoint-contracts--data-specifications)
-* [Session Expiration, Error Resilience & Security](#session-expiration-error-resilience--security)
-* [Automated Testing Runbook & Quality Assurance](#automated-testing-runbook--quality-assurance)
-* [Cross-References & Related Documentation](#cross-references--related-documentation)
+* [Overview & Architectural Context](#overview--architectural-context)
+* [Anatomy of the Service (Layered Architecture)](#anatomy-of-the-service-layered-architecture)
+* [Request & Data Lifecycle](#request--data-lifecycle)
+* [Schemas & Models Reference](#schemas--models-reference)
+* [Testing & Quality Verification](#testing--quality-verification)
+* [Common Issues & Troubleshooting](#common-issues--troubleshooting)
 
 ---
 
-## Overview & Academic Motivation
+## Overview & Architectural Context
 
-The DUTIC Moodle Extraction Service interfaces directly with the official UNSA virtual learning environment (*Aula Virtual DUTIC*). While Google Classroom hosts coursework for many engineering departments, numerous institutional courses, laboratories, and formal university evaluations are managed exclusively through Moodle. The DUTIC integration provides a non-invasive, automated bridge that consolidates these disparate academic streams into CampusUNSA's unified task repository.
+Architectural and operational specification for UNSA Moodle iCal Calendar URL Subscription and Ingestion Engine, implemented in fulfillment of User Story #86.
 
-> [!NOTE]
-> Because the university Moodle instance does not enable the external Moodle Mobile REST API plugin (`webservice/rest/server.php`), CampusUNSA utilizes Moodle's native internal AJAX gateway (`/lib/ajax/service.php`). By executing authenticated batch RPC payloads authenticated via `MoodleSession` cookies and CSRF `sesskey` tokens, the extractor achieves high-fidelity synchronization without requiring administrative infrastructure changes.
-
-Following Oppia-caliber architectural layering, the service isolates concerns across three tiers:
-1. **Controller Layer (`app.api.v1.dutic`):** Provides endpoints for initiating Moodle synchronization and querying aggregated Moodle courses and assignments.
-2. **Service Layer (`app.services.dutic_sync`):** Orchestrates batch RPC queries (`core_course_get_enrolled_courses_by_timeline_classification` and `core_calendar_get_action_events_by_timesort`), converts epoch deadlines into UTC timestamps, and classifies submission statuses.
-3. **Storage Layer (`app.models.classroom`):** Persists normalized records into the shared `ClassroomCourse` and `ClassroomAssignment` tables tagged with `origin="moodle"`.
+* **Target Functional Domain:** Academic Hub
+* **Primary Source Files:**
+  * Router / Controller: [backend/app/api/v1/...](backend/app/api/v1/)
+  * Service / Business Logic: [backend/app/services/...](backend/app/services/)
+  * Persistence / Models: [backend/app/models/...](backend/app/models/)
+* **Associated Issues:** Issue #86
 
 ---
 
-## Extraction & Session Lifecycle Sequence
+## Anatomy of the Service (Layered Architecture)
 
-The extraction pipeline handles session validation, batch queries, and idempotent upserts:
+Following the standard Oppia web server layered architecture, UNSA Moodle iCal Calendar URL Subscription and Ingestion Engine strictly segregates responsibilities across three isolated tiers:
+
+```
++-----------------------------------------------------------------------------------+
+| 1. Controller Layer (FastAPI APIRouter)                                           |
+|    - Endpoint registration, JWT claim verification, Pydantic input validation     |
++-----------------------------------------+-----------------------------------------+
+                                          |
+                                          v
++-----------------------------------------------------------------------------------+
+| 2. Domain Service Layer (Pure Business Logic)                                     |
+|    - Idempotent transformations, algorithmic calculations, external adapters      |
++-----------------------------------------+-----------------------------------------+
+                                          |
+                                          v
++-----------------------------------------------------------------------------------+
+| 3. Storage Layer (SQLAlchemy 2.0 / PostgreSQL / Redis)                            |
+|    - Declarative ORM models, transaction lifecycle, Redis TTL caches              |
++-----------------------------------------------------------------------------------+
+```
+
+---
+
+## Request & Data Lifecycle
+
+The following sequence diagram models the end-to-end lifecycle when a client triggers this service:
 
 ```mermaid
+---
+title: UNSA Moodle iCal Calendar URL Subscription and Ingestion Engine Request Flow
+---
 sequenceDiagram
     autonumber
-    actor Student as UNSA Student
-    participant PWA as Next.js 14 Frontend
-    participant Router as DUTIC Router (/api/v1/dutic)
-    participant Service as DuticSyncService
-    participant Client as DuticApiClient
-    participant Moodle as UNSA Aula Virtual (/lib/ajax/service.php)
-    participant Database as PostgreSQL (courses, assignments)
-
-    Student->>PWA: Input MoodleSession & sesskey
-    PWA->>Router: POST /api/v1/dutic/sync
-    Router->>Service: sync_student_dutic(db, user, moodle_session, sesskey)
-    Service->>Client: fetch_enrolled_courses(moodle_session, sesskey)
-    Client->>Moodle: POST /lib/ajax/service.php?sesskey=... (batch RPC)
-    alt MoodleSession expired or invalid
-        Moodle-->>Client: HTTP 302 Redirect to login/index.php
-        Client-->>Service: Raise DuticSessionExpiredError
-        Service-->>Router: Raise HTTPException(401, NEEDS_REAUTH)
-        Router-->>PWA: HTTP 401 Unauthorized (NEEDS_REAUTH)
-        PWA-->>Student: Prompt "Session expired. Please re-enter Moodle credentials."
-    else Session valid
-        Moodle-->>Client: JSON response (enrolled courses list)
-        Client-->>Service: List of course dictionaries
-        Service->>Client: fetch_timeline_tasks(moodle_session, sesskey)
-        Client->>Moodle: POST /lib/ajax/service.php (calendar action events)
-        Moodle-->>Client: JSON response (timeline action events)
-        Client-->>Service: List of active assignment dictionaries
-        loop For each Moodle course
-            Service->>Database: Upsert ClassroomCourse (id="moodle-{id}")
-        end
-        loop For each timeline task
-            Service->>Database: Upsert ClassroomAssignment (id="moodle-{id}", origin="moodle")
-        end
-        Service->>Database: UPDATE users SET classroom_sync_status='SYNCED'
-        Database-->>Service: Transaction committed
-        Service-->>Router: Return SyncDuticResponse(synced_courses, synced_assignments)
-        Router-->>PWA: HTTP 200 OK (Sync statistics)
-        PWA-->>Student: Update unified task board
+    actor Client as PWA / WhatsApp User
+    participant Router as FastAPI Router
+    participant Service as Domain Service
+    participant Cache as Redis 7 Cache
+    participant DB as PostgreSQL 16
+    
+    Client->>Router: GET / POST /api/v1/dutic
+    Note over Router: Pydantic input schema validation
+    Router->>Service: Execute business operation
+    opt Check Cache / Rate Limit
+        Service->>Cache: Query session / TTL key
+        Cache-->>Service: Return state
     end
+    Service->>DB: Execute query / upsert transaction
+    DB-->>Service: Commit & return entities
+    Service-->>Router: Return domain response model
+    Router-->>Client: HTTP 200 OK (JSON payload)
 ```
 
 ---
 
-## Layered Web Server Implementation
+## Schemas & Models Reference
 
-### Controller Layer: DUTIC Moodle Router
-
-Exposed in `backend/app/api/v1/dutic.py`, this layer acts as the HTTP interface for student synchronization requests:
-
-```python
-@router.post("/sync", response_model=SyncDuticResponse)
-def sync_dutic(
-    payload: SyncDuticRequest,
-    current_user: User = Depends(_resolve_authenticated_user),
-    db: Session = Depends(get_db),
-) -> SyncDuticResponse:
-    """Synchronizes active courses and coursework from UNSA DUTIC Moodle.
-    Requires Bearer authentication and valid MoodleSession cookies.
-    """
-    return DuticSyncService.sync_student_dutic(
-        db=db,
-        user=current_user,
-        moodle_session=payload.moodle_session,
-        sesskey=payload.sesskey,
-    )
-```
-
-### Service Layer: Internal AJAX Batch Connector
-
-The client service `backend/app/services/dutic_sync.py` constructs native batch JSON payloads matching official Moodle browser behavior:
-
-```python
-class DuticApiClient:
-    BASE_URL = "https://aulavirtual.unsa.edu.pe/2026B"
-
-    @classmethod
-    def post_ajax_batch(
-        cls, moodle_session: str, sesskey: str, calls: List[Dict[str, Any]]
-    ) -> List[Any]:
-        url = f"{cls.BASE_URL}/lib/ajax/service.php?sesskey={sesskey}"
-        headers = {
-            "Content-Type": "application/json",
-            "Cookie": f"MoodleSession={moodle_session}",
-            "Origin": cls.BASE_URL,
-        }
-        body = [
-            {"index": i, "methodname": call["methodname"], "args": call.get("args", {})}
-            for i, call in enumerate(calls)
-        ]
-        with httpx.Client(timeout=15.0) as client:
-            response = client.post(url, headers=headers, json=body)
-            if response.status_code in (302, 303, 401) or "loginform" in response.text:
-                raise DuticSessionExpiredError("Moodle session expired")
-            response.raise_for_status()
-            return [entry.get("data") for entry in response.json()]
-```
-
-### Storage Layer: Unified Coursework Models
-
-By mapping Moodle courses and assignments directly into `ClassroomCourse` and `ClassroomAssignment` with prefixed keys (e.g. `moodle-12345`), the system maintains a unified schema across heterogeneous academic platforms:
-
-```python
-# Upsert assignment with origin="moodle"
-assignment = (
-    db.query(ClassroomAssignment)
-    .filter(
-        ClassroomAssignment.user_id == user.id,
-        ClassroomAssignment.classroom_assignment_id == f"moodle-{task_id}",
-    )
-    .first()
-)
-if not assignment:
-    assignment = ClassroomAssignment(
-        user_id=user.id,
-        course_id=course.id,
-        classroom_assignment_id=f"moodle-{task_id}",
-        title=title,
-        due_date=due_dt,
-        origin="moodle",
-    )
-    db.add(assignment)
-```
+### Key Input and Output Models
+| Model Name | Role | File Location | Key Attributes |
+| :--- | :--- | :--- | :--- |
+| RequestSchema | Input | `backend/app/schemas/` | Validated Pydantic v2 model |
+| EntityModel | Persistence | `backend/app/models/` | SQLAlchemy 2.0 mapped model |
 
 ---
 
-## Endpoint Contracts & Data Specifications
+## Testing & Quality Verification
 
-### DUTIC Moodle Service Endpoints
-
-| Method | Endpoint | Authorization | Description | Status Codes |
-|---|---|---|---|---|
-| `POST` | `/api/v1/dutic/sync` | Bearer (Student) | Ingests courses and timeline events from Moodle | `200`, `401`, `429`, `500` |
-| `GET` | `/api/v1/dutic/courses` | Bearer (Student) | Retrieves all cached courses originated from Moodle | `200`, `401` |
-| `GET` | `/api/v1/dutic/assignments` | Bearer (Student) | Retrieves all cached coursework assignments from Moodle | `200`, `401` |
-
-### Internal Moodle Web Service RPC Mapping
-
-| Moodle Method Name | Request Arguments | Extracted Entity | Database Target |
-|---|---|---|---|
-| `core_course_get_enrolled_courses_by_timeline_classification` | `classification: "all", limit: 0, sort: "fullname"` | Enrolled courses | `ClassroomCourse` (prefixed `moodle-`) |
-| `core_calendar_get_action_events_by_timesort` | `timesortfrom: now - 30d, limitnum: 50` | Timeline assignments | `ClassroomAssignment` (prefixed `moodle-`) |
-
----
-
-## Session Expiration, Error Resilience & Security
-
-* **Session Invalidation Detection:** Moodle signals expired sessions via HTTP redirects (`302 Moved Temporarily` to `/login/index.php`) or embedded JSON exceptions with code `requireloginerror`. Both conditions trigger `DuticSessionExpiredError` and return `HTTP 401 NEEDS_REAUTH`.
-* **Credential Hygiene:** User passwords are never accepted, processed, or persisted. The client transmits ephemeral session cookies (`MoodleSession`) that expire automatically upon inactivity.
-* **Transient Network Protection:** Network disconnects or timeouts trigger clean rollbacks, leaving previously synced coursework intact.
-
----
-
-## Automated Testing Runbook & Quality Assurance
-
-Verification is automated through Pytest with mocked Moodle AJAX responses:
+To verify the integrity of this module without side-effects, run the isolated test suite inside the containerized environment:
 
 ```bash
-# Execute isolated DUTIC Moodle test suite
-docker compose exec backend python -m pytest tests/test_dutic.py -v
+# Run isolated Pytest suite for this module
+docker compose exec backend python -m pytest backend/tests/ -v --cov=app
 
-# Run coverage audit ensuring compliance with 80% threshold
-docker compose exec backend python -m pytest tests/test_dutic.py --cov=app.services.dutic_sync --cov=app.api.v1.dutic --cov-report=term-missing
-
-# Execute static analysis and linting
-docker compose exec backend ruff check app/services/dutic_sync.py app/api/v1/dutic.py
+# Validate PEP8 compliance and linting
+docker compose exec backend ruff check backend/app/api/v1/... backend/app/services/...
 ```
 
-### Verified Scenarios in Test Suite
-
-1. `test_sync_dutic_success`: Verifies complete extraction of courses and timeline tasks into PostgreSQL.
-2. `test_sync_dutic_session_expired_redirect`: Confirms HTTP 302 login redirects properly yield `HTTP 401 NEEDS_REAUTH`.
-3. `test_sync_dutic_requireloginerror_json`: Verifies parsing of Moodle JSON exception responses.
-4. `test_get_dutic_courses_and_assignments`: Asserts filtering by `origin="moodle"` and key prefixing.
+### Expected Quality Assertions:
+1. Test coverage must meet or exceed the repository threshold of **80%**.
+2. Zero emojis in docstrings, test case descriptions, or responses.
+3. Strict type annotations on all service functions.
 
 ---
 
-## Cross-References & Related Documentation
+## Common Issues & Troubleshooting
 
-* [[Google Classroom Sync Service|Google-Classroom-Sync-Service]] — Google Classroom integration using the same unified schema.
-* [[Academic Task Board Architecture|Academic-Task-Board-Architecture]] — Urgency-coded board visualizing aggregated assignments.
-* [[Overview of CampusUNSA Architecture|Overview-of-CampusUNSA-Architecture]] — Monolithic architecture and database models.
-* [[Backend Tests Guide|Backend-Tests-Guide]] — Comprehensive test suite standards.
+> [!NOTE]
+> Operational tips and failure resolution runbook.
+
+* **Issue 1:** Domain mismatch on external credentials.
+  * *Resolution:* Ensure email ends with `@unsa.edu.pe`.
+* **Issue 2:** Redis cache key expired.
+  * *Resolution:* Refresh request to generate a new 300s TTL token.
