@@ -22,23 +22,25 @@ CampusUNSA adheres to the Oppia web server layered architecture benchmark. The c
 > [!NOTE]
 > Under no circumstances may controllers execute raw SQL queries or instantiate database sessions directly. Similarly, domain services must never import FastAPI request or response objects, ensuring domain logic remains testable in pure Python environments.
 
-```
-+-----------------------------------------------------------------------------------+
-| 1. Controller Layer (FastAPI APIRouters in app/api/v1/)                           |
-|    - Route registration, HTTP status codes, Pydantic input/output validation      |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 2. Domain Service Layer (Pure Business Logic in app/services/)                    |
-|    - External API sync (Classroom/DUTIC), NLP task extraction, pure calculations  |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 3. Storage Layer (SQLAlchemy 2.0 ORM in app/models/ & Redis 7 Cache)              |
-|    - Declarative mapped entities, composite unique constraints, atomic commits    |
-+-----------------------------------------------------------------------------------+
+```mermaid
+flowchart TD
+    subgraph Tier1["1. Controller Layer (FastAPI APIRouters in app/api/v1/)"]
+        direction TB
+        T1["• Route registration, HTTP status codes, Pydantic input/output validation"]
+    end
+
+    subgraph Tier2["2. Domain Service Layer (Pure Business Logic in app/services/)"]
+        direction TB
+        T2["• External API sync (Classroom/DUTIC), NLP task extraction, pure calculations"]
+    end
+
+    subgraph Tier3["3. Storage Layer (SQLAlchemy 2.0 ORM in app/models/ & Redis 7 Cache)"]
+        direction TB
+        T3["• Declarative mapped entities, composite unique constraints, atomic commits"]
+    end
+
+    Tier1 --> Tier2
+    Tier2 --> Tier3
 ```
 
 ---

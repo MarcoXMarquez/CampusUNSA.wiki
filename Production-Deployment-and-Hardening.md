@@ -34,29 +34,25 @@ Following the Oppia production operations benchmark, CampusUNSA implements an im
 
 The production architecture is segregated into three defense-in-depth tiers:
 
-```
-+-----------------------------------------------------------------------------------+
-| 1. Edge & Reverse Proxy Layer (Nginx TLS 1.3 / Cloudflare)                        |
-|    - TLS termination, HSTS enforcement, DDoS mitigation, rate limiting           |
-|    - Path routing: / -> Next.js PWA, /api/v1/ -> FastAPI, /whatsapp/ -> Evolution|
-|    - Hardened security headers (CSP, X-Frame-Options, X-Content-Type-Options)    |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 2. Application Service Layer (FastAPI Core & Next.js Standalone)                  |
-|    - Gunicorn process manager with multiple Uvicorn worker threads                |
-|    - Stateless container scaling across host cores                                |
-|    - RequestCapacityController preventing worker thread pool saturation           |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 3. Storage, Cache & Message Gateway Layer                                         |
-|    - PostgreSQL 16 Enterprise with SSL client connections and WAL archiving       |
-|    - Redis 7 cluster with password authentication and allkeys-lru memory policy   |
-|    - Evolution API v2 gateway with encrypted SQLite / PostgreSQL session storage  |
-+-----------------------------------------------------------------------------------+
+```mermaid
+flowchart TD
+    subgraph Tier1["1. Edge & Reverse Proxy Layer (Nginx TLS 1.3 / Cloudflare)"]
+        direction TB
+        T1["• TLS termination, HSTS enforcement, DDoS mitigation, rate limiting<br/>• Path routing: / -> Next.js PWA, /api/v1/ -> FastAPI, /whatsapp/ -> Evolution<br/>• Hardened security headers (CSP, X-Frame-Options, X-Content-Type-Options)"]
+    end
+
+    subgraph Tier2["2. Application Service Layer (FastAPI Core & Next.js Standalone)"]
+        direction TB
+        T2["• Gunicorn process manager with multiple Uvicorn worker threads<br/>• Stateless container scaling across host cores<br/>• RequestCapacityController preventing worker thread pool saturation"]
+    end
+
+    subgraph Tier3["3. Storage, Cache & Message Gateway Layer"]
+        direction TB
+        T3["• PostgreSQL 16 Enterprise with SSL client connections and WAL archiving<br/>• Redis 7 cluster with password authentication and allkeys-lru memory policy<br/>• Evolution API v2 gateway with encrypted SQLite / PostgreSQL session storage"]
+    end
+
+    Tier1 --> Tier2
+    Tier2 --> Tier3
 ```
 
 ---

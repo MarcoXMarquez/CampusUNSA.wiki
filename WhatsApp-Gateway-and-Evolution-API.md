@@ -33,31 +33,25 @@ The gateway couples a self-hosted **Evolution API v2** container (running a Node
 
 The WhatsApp Gateway strictly segregates responsibilities across three isolated tiers:
 
-```
-+-----------------------------------------------------------------------------------+
-| 1. Controller Layer (FastAPI APIRouter / Webhook Ingress)                         |
-|    - Endpoint: POST /api/v1/webhooks/whatsapp                                     |
-|    - Validates Evolution API secret tokens (apikey header)                        |
-|    - Filters events (messages.upsert, connection.update)                          |
-|    - Returns immediate HTTP 200 OK ACK to preserve gateway worker throughput      |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 2. Domain Service Layer (Pure Business Logic & Orchestration)                     |
-|    - Deduplication & idempotency enforcement via Redis message ID keys            |
-|    - OTP phone pairing state machine (300-second TTL lifecycle)                   |
-|    - Intent triage: Task parsing delegation vs Secretarial ticket creation        |
-|    - Outbound response formatting and dispatch to Evolution API REST client       |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 3. Storage Layer (PostgreSQL 16 & Redis 7 Ephemeral Store)                        |
-|    - Redis 7: Idempotency keys (SETNX), OTP verification tokens (TTL: 300s)      |
-|    - PostgreSQL 16: User phone binding (users.phone_number, users.is_active)      |
-|    - Ticket models: Escalations stored in tickets table                           |
-+-----------------------------------------------------------------------------------+
+```mermaid
+flowchart TD
+    subgraph Tier1["1. Controller Layer (FastAPI APIRouter / Webhook Ingress)"]
+        direction TB
+        T1["• Endpoint: POST /api/v1/webhooks/whatsapp<br/>• Validates Evolution API secret tokens (apikey header)<br/>• Filters events (messages.upsert, connection.update)<br/>• Returns immediate HTTP 200 OK ACK to preserve gateway worker throughput"]
+    end
+
+    subgraph Tier2["2. Domain Service Layer (Pure Business Logic & Orchestration)"]
+        direction TB
+        T2["• Deduplication & idempotency enforcement via Redis message ID keys<br/>• OTP phone pairing state machine (300-second TTL lifecycle)<br/>• Intent triage: Task parsing delegation vs Secretarial ticket creation<br/>• Outbound response formatting and dispatch to Evolution API REST client"]
+    end
+
+    subgraph Tier3["3. Storage Layer (PostgreSQL 16 & Redis 7 Ephemeral Store)"]
+        direction TB
+        T3["• Redis 7: Idempotency keys (SETNX), OTP verification tokens (TTL: 300s)<br/>• PostgreSQL 16: User phone binding (users.phone_number, users.is_active)<br/>• Ticket models: Escalations stored in tickets table"]
+    end
+
+    Tier1 --> Tier2
+    Tier2 --> Tier3
 ```
 
 ### 1. Controller Layer (Webhook Ingress)

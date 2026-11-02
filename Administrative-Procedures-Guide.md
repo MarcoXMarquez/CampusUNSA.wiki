@@ -36,28 +36,25 @@ Rather than navigating static, fragmented PDF decrees or outdated bulletin board
 
 The Administrative Procedures Guide is designed with clear layer boundaries between user presentation, business logic validation, and persistent storage:
 
-```
-+-----------------------------------------------------------------------------------+
-| 1. Controller Layer (Next.js 14 App Router & FastAPI Endpoints)                   |
-|    - Frontend: Interactive client components rendering flowchart step nodes       |
-|    - Backend: REST endpoints validating student eligibility and prerequisites     |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 2. Domain Service Layer (Procedure Engine & Eligibility Evaluator)                |
-|    - Graph traversal engine computing valid next steps based on user choices      |
-|    - Prerequisite validator (credit caps, prerequisite courses, debt checks)      |
-|    - Document assembly engine (pre-filling FUT PDF forms with student metadata)   |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 3. Storage Layer (Static JSON Manifests, PostgreSQL 16 & IndexedDB)               |
-|    - Static JSON: Version-controlled procedure definitions and flowchart graphs   |
-|    - IndexedDB: Offline cache of student procedure draft states in the PWA        |
-|    - PostgreSQL 16: Audit records of completed submissions and escalation tickets |
-+-----------------------------------------------------------------------------------+
+```mermaid
+flowchart TD
+    subgraph Tier1["1. Controller Layer (Next.js 14 App Router & FastAPI Endpoints)"]
+        direction TB
+        T1["• Frontend: Interactive client components rendering flowchart step nodes<br/>• Backend: REST endpoints validating student eligibility and prerequisites"]
+    end
+
+    subgraph Tier2["2. Domain Service Layer (Procedure Engine & Eligibility Evaluator)"]
+        direction TB
+        T2["• Graph traversal engine computing valid next steps based on user choices<br/>• Prerequisite validator (credit caps, prerequisite courses, debt checks)<br/>• Document assembly engine (pre-filling FUT PDF forms with student metadata)"]
+    end
+
+    subgraph Tier3["3. Storage Layer (Static JSON Manifests, PostgreSQL 16 & IndexedDB)"]
+        direction TB
+        T3["• Static JSON: Version-controlled procedure definitions and flowchart graphs<br/>• IndexedDB: Offline cache of student procedure draft states in the PWA<br/>• PostgreSQL 16: Audit records of completed submissions and escalation tickets"]
+    end
+
+    Tier1 --> Tier2
+    Tier2 --> Tier3
 ```
 
 ### 1. Controller Layer

@@ -33,29 +33,25 @@ The primary objective is validating that the modular monolith can comfortably su
 
 The performance evaluation framework exercises all three layers of the CampusUNSA web server anatomy under sustained pressure:
 
-```
-+-----------------------------------------------------------------------------------+
-| 1. Controller & Gateway Load Layer                                                |
-|    - Nginx reverse proxy connection multiplexing and keep-alive pools             |
-|    - FastAPI routing, rate limiting, and request capacity guards                  |
-|    - HTTP 403 authorization denial verification under concurrency                 |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 2. Domain Service & Concurrency Control Layer                                     |
-|    - RequestCapacityController concurrency limiter (app/core/request_capacity.py) |
-|    - Asynchronous task processing, NLP parsing, and classroom sync pipelines      |
-|    - Thread pool health and async event loop non-blocking behavior                |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 3. Storage, Cache & Infrastructure Layer                                          |
-|    - PostgreSQL 16 connection pooling (SQLAlchemy NullPool / QueuePool)           |
-|    - Redis 7 cache throughput and TTL key eviction rates                          |
-|    - Container cgroup CPU and memory telemetry monitoring                         |
-+-----------------------------------------------------------------------------------+
+```mermaid
+flowchart TD
+    subgraph Tier1["1. Controller & Gateway Load Layer"]
+        direction TB
+        T1["• Nginx reverse proxy connection multiplexing and keep-alive pools<br/>• FastAPI routing, rate limiting, and request capacity guards<br/>• HTTP 403 authorization denial verification under concurrency"]
+    end
+
+    subgraph Tier2["2. Domain Service & Concurrency Control Layer"]
+        direction TB
+        T2["• RequestCapacityController concurrency limiter (app/core/request_capacity.py)<br/>• Asynchronous task processing, NLP parsing, and classroom sync pipelines<br/>• Thread pool health and async event loop non-blocking behavior"]
+    end
+
+    subgraph Tier3["3. Storage, Cache & Infrastructure Layer"]
+        direction TB
+        T3["• PostgreSQL 16 connection pooling (SQLAlchemy NullPool / QueuePool)<br/>• Redis 7 cache throughput and TTL key eviction rates<br/>• Container cgroup CPU and memory telemetry monitoring"]
+    end
+
+    Tier1 --> Tier2
+    Tier2 --> Tier3
 ```
 
 ---

@@ -33,26 +33,25 @@ Containerization guarantees strict environmental parity between engineer worksta
 
 The container topology strictly mirrors the three-tier web server architecture of CampusUNSA:
 
-```
-+-----------------------------------------------------------------------------------+
-| 1. Controller & Edge Layer Containers                                             |
-|    - campusunsa-frontend: Next.js 14 App Router PWA on port 3000                  |
-|    - campusunsa-evolution: Evolution API WhatsApp gateway on port 9080/8080      |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 2. Domain Service Layer Container                                                 |
-|    - campusunsa-backend: FastAPI Core API (Python 3.11) on port 9000/8000         |
-|    - Orchestrates business rules, JWT auth, Classroom sync, and ticket flows     |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 3. Storage & Infrastructure Layer Containers                                      |
-|    - campusunsa-postgres: PostgreSQL 16 Alpine on port 5432 (volume: postgres_data)|
-|    - campusunsa-redis: Redis 7 Alpine on port 6379 (volume: redis_data)           |
-+-----------------------------------------------------------------------------------+
+```mermaid
+flowchart TD
+    subgraph Tier1["1. Controller & Edge Layer Containers"]
+        direction TB
+        T1["• campusunsa-frontend: Next.js 14 App Router PWA on port 3000<br/>• campusunsa-evolution: Evolution API WhatsApp gateway on port 9080/8080"]
+    end
+
+    subgraph Tier2["2. Domain Service Layer Container"]
+        direction TB
+        T2["• campusunsa-backend: FastAPI Core API (Python 3.11) on port 9000/8000<br/>• Orchestrates business rules, JWT auth, Classroom sync, and ticket flows"]
+    end
+
+    subgraph Tier3["3. Storage & Infrastructure Layer Containers"]
+        direction TB
+        T3["• campusunsa-postgres: PostgreSQL 16 Alpine on port 5432 (volume: postgres_data)<br/>• campusunsa-redis: Redis 7 Alpine on port 6379 (volume: redis_data)"]
+    end
+
+    Tier1 --> Tier2
+    Tier2 --> Tier3
 ```
 
 ---

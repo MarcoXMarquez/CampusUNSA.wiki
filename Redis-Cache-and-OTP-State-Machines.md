@@ -34,29 +34,25 @@ Unlike relational storage in PostgreSQL, Redis manages volatile operational stat
 
 The Redis integration architecture spans three distinct functional tiers:
 
-```
-+-----------------------------------------------------------------------------------+
-| 1. Controller Layer (FastAPI APIRouters & Dependencies)                           |
-|    - FastAPI dependency injection via get_redis()                                 |
-|    - Rate limiting capacity interceptors guarding high-cost endpoints             |
-|    - OTP request and verification endpoints under /api/v1/auth/phone              |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 2. Domain Service Layer (State Machines & Cryptographic Security)                |
-|    - Cryptographic OTP generation (secrets.randbelow)                             |
-|    - Verification state transitions: UNVERIFIED -> PENDING_OTP -> VERIFIED        |
-|    - Sliding window / token bucket rate limiting algorithms                       |
-|    - Inbound webhook idempotency validation (SETNX msg_dedup:{id})               |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 3. Storage Layer (Redis 7 In-Memory Engine & PostgreSQL Synchronization)          |
-|    - Redis 7 instance with volatile-lru eviction policy and persistent AOF        |
-|    - PostgreSQL 16 updates on successful verification (users.is_phone_verified)   |
-+-----------------------------------------------------------------------------------+
+```mermaid
+flowchart TD
+    subgraph Tier1["1. Controller Layer (FastAPI APIRouters & Dependencies)"]
+        direction TB
+        T1["• FastAPI dependency injection via get_redis()<br/>• Rate limiting capacity interceptors guarding high-cost endpoints<br/>• OTP request and verification endpoints under /api/v1/auth/phone"]
+    end
+
+    subgraph Tier2["2. Domain Service Layer (State Machines & Cryptographic Security)"]
+        direction TB
+        T2["• Cryptographic OTP generation (secrets.randbelow)<br/>• Verification state transitions: UNVERIFIED -> PENDING_OTP -> VERIFIED<br/>• Sliding window / token bucket rate limiting algorithms<br/>• Inbound webhook idempotency validation (SETNX msg_dedup:{id})"]
+    end
+
+    subgraph Tier3["3. Storage Layer (Redis 7 In-Memory Engine & PostgreSQL Synchronization)"]
+        direction TB
+        T3["• Redis 7 instance with volatile-lru eviction policy and persistent AOF<br/>• PostgreSQL 16 updates on successful verification (users.is_phone_verified)"]
+    end
+
+    Tier1 --> Tier2
+    Tier2 --> Tier3
 ```
 
 ### 1. Controller Layer

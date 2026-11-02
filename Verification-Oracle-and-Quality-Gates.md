@@ -32,29 +32,25 @@ The verification oracle serves as the definitive gatekeeper between local featur
 
 The quality gates audit all three tiers of the CampusUNSA web server anatomy, verifying boundaries between presentation, domain logic, and persistence:
 
-```
-+-----------------------------------------------------------------------------------+
-| 1. Controller / Presentation Gates                                                |
-|    - HTTP response schemas and status code contracts                              |
-|    - Vitest component tests (app/page.test.tsx) and TypeScript type checks        |
-|    - FastAPI router authorization scopes and input validation                     |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 2. Domain Service & Logic Gates                                                   |
-|    - Pytest unit tests across app/services/ (>= 80% coverage)                     |
-|    - Specialized RBAC authorization logic (>= 90% branch coverage)                |
-|    - Ruff linting and PEP8 formatting compliance                                  |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 3. Storage, Concurrency & Performance Gates                                       |
-|    - Database migration consistency and Alembic schema synchronization            |
-|    - Redis 7 cache TTL lifecycle verification                                     |
-|    - Continuous load testing with 1,000 synthetic concurrent student sessions    |
-+-----------------------------------------------------------------------------------+
+```mermaid
+flowchart TD
+    subgraph Tier1["1. Controller / Presentation Gates"]
+        direction TB
+        T1["• HTTP response schemas and status code contracts<br/>• Vitest component tests (app/page.test.tsx) and TypeScript type checks<br/>• FastAPI router authorization scopes and input validation"]
+    end
+
+    subgraph Tier2["2. Domain Service & Logic Gates"]
+        direction TB
+        T2["• Pytest unit tests across app/services/ (>= 80% coverage)<br/>• Specialized RBAC authorization logic (>= 90% branch coverage)<br/>• Ruff linting and PEP8 formatting compliance"]
+    end
+
+    subgraph Tier3["3. Storage, Concurrency & Performance Gates"]
+        direction TB
+        T3["• Database migration consistency and Alembic schema synchronization<br/>• Redis 7 cache TTL lifecycle verification<br/>• Continuous load testing with 1,000 synthetic concurrent student sessions"]
+    end
+
+    Tier1 --> Tier2
+    Tier2 --> Tier3
 ```
 
 ---

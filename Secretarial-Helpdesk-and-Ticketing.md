@@ -34,32 +34,25 @@ The module allows students to submit support tickets, assigns unique tracking id
 
 Following the standard CampusUNSA layered web server pattern, the ticketing subsystem isolates controller, service, and persistence concerns:
 
-```
-+-----------------------------------------------------------------------------------+
-| 1. Controller Layer (FastAPI APIRouter)                                           |
-|    - Endpoint: GET /api/v1/tickets/all                                            |
-|    - RBAC Dependency: has_role(["secretary", "admin"], READ_ALL_TICKETS)         |
-|    - Pagination validation (Query limit: 1-100, offset >= 0)                      |
-|    - Serializes output to list[TicketResponse]                                    |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 2. Domain Service Layer (Triage & State Transition Engine)                        |
-|    - Unique 32-character tracking code generation (e.g. CUNSA-TICK-2026-...)      |
-|    - State transition validation (OPEN -> IN_REVIEW -> RESOLVED -> CLOSED)       |
-|    - Secretary workload distribution and reassignment rules                       |
-|    - Notification dispatch via email and WhatsApp                                |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 3. Storage Layer (PostgreSQL 16 & SQLAlchemy 2.0 ORM)                             |
-|    - Declarative model Ticket mapped to tickets table                             |
-|    - Foreign keys to users.id for student_id and assigned_secretary_id            |
-|    - Composite B-Tree index ix_tickets_status_created_at for rapid FIFO sorting   |
-|    - CheckConstraint ck_tickets_status ensuring data integrity                    |
-+-----------------------------------------------------------------------------------+
+```mermaid
+flowchart TD
+    subgraph Tier1["1. Controller Layer (FastAPI APIRouter)"]
+        direction TB
+        T1["• Endpoint: GET /api/v1/tickets/all<br/>• RBAC Dependency: has_role(['secretary', 'admin'], READ_ALL_TICKETS)<br/>• Pagination validation (Query limit: 1-100, offset >= 0)<br/>• Serializes output to list[TicketResponse]"]
+    end
+
+    subgraph Tier2["2. Domain Service Layer (Triage & State Transition Engine)"]
+        direction TB
+        T2["• Unique 32-character tracking code generation (e.g. CUNSA-TICK-2026-...)<br/>• State transition validation (OPEN -> IN_REVIEW -> RESOLVED -> CLOSED)<br/>• Secretary workload distribution and reassignment rules<br/>• Notification dispatch via email and WhatsApp"]
+    end
+
+    subgraph Tier3["3. Storage Layer (PostgreSQL 16 & SQLAlchemy 2.0 ORM)"]
+        direction TB
+        T3["• Declarative model Ticket mapped to tickets table<br/>• Foreign keys to users.id for student_id and assigned_secretary_id<br/>• Composite B-Tree index ix_tickets_status_created_at for rapid FIFO sorting<br/>• CheckConstraint ck_tickets_status ensuring data integrity"]
+    end
+
+    Tier1 --> Tier2
+    Tier2 --> Tier3
 ```
 
 ### 1. Controller Layer

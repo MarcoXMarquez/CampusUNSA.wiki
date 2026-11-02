@@ -30,24 +30,21 @@ To solve this challenge, CampusUNSA mandates strict offline-first resilience cod
 
 CampusUNSA implements a dual-tier storage paradigm dividing responsibilities between the client device and the server infrastructure:
 
-```
-+-----------------------------------------------------------------------------------+
-| Client Tier (Student Mobile / Browser PWA)                                        |
-|   +--------------------------+   +----------------------------------------------+ |
-|   | Cache Storage (Workbox)  |   | IndexedDB Store (CampusUNSA_DB)              | |
-|   | - Static HTML, CSS, JS   |   | - Courses, Assignments, Outbox Sync Queue    | |
-|   +--------------------------+   +----------------------------------------------+ |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                        Network Transport | (HTTPS / Sync Worker)
-                                          v
-+-----------------------------------------------------------------------------------+
-| Server Tier (Containerized Backend Stack)                                         |
-|   +--------------------------+   +----------------------------------------------+ |
-|   | Redis 7 In-Memory Cache  |   | PostgreSQL 16 Relational ACID Database       | |
-|   | - 15m Schedule TTL Cache |   | - Authoritative Users, Assignments, Tickets  | |
-|   +--------------------------+   +----------------------------------------------+ |
-+-----------------------------------------------------------------------------------+
+```mermaid
+flowchart TD
+    subgraph ClientTier["Client Tier (Student Mobile / Browser PWA)"]
+        direction LR
+        CacheStorage["<b>Cache Storage (Workbox)</b><br/>• Static HTML, CSS, JS"]
+        IndexedDBStore["<b>IndexedDB Store (CampusUNSA_DB)</b><br/>• Courses, Assignments, Outbox Sync Queue"]
+    end
+
+    subgraph ServerTier["Server Tier (Containerized Backend Stack)"]
+        direction LR
+        RedisCache["<b>Redis 7 In-Memory Cache</b><br/>• 15m Schedule TTL Cache"]
+        PostgresDB["<b>PostgreSQL 16 Relational ACID Database</b><br/>• Authoritative Users, Assignments, Tickets"]
+    end
+
+    ClientTier -->|"Network Transport (HTTPS / Sync Worker)"| ServerTier
 ```
 
 ---

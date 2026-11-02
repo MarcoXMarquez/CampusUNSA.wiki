@@ -34,26 +34,25 @@ To prevent drift between application code and relational schemas, all database s
 
 Database schema management interacts across all three layers of the CampusUNSA web server anatomy:
 
-```
-+-----------------------------------------------------------------------------------+
-| 1. Controller & Validation Schema Layer (Pydantic v2)                             |
-|    - Request / Response models in app/schemas/ (e.g., UserResponse, CourseRead)   |
-|    - Validates incoming JSON payloads before domain service execution             |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 2. Domain Service & Entity Mapping Layer (SQLAlchemy 2.0 ORM)                     |
-|    - Declarative ORM models in app/models/ (e.g., User, ClassroomCourse, Ticket)  |
-|    - Defines relationships, foreign keys, constraints, and cascade policies       |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 3. Storage & Migration Engine Layer (Alembic / PostgreSQL 16)                     |
-|    - Migration scripts in alembic/versions/ tracked in alembic_version table      |
-|    - Executes DDL transactions inside isolated transaction blocks                 |
-+-----------------------------------------------------------------------------------+
+```mermaid
+flowchart TD
+    subgraph Tier1["1. Controller & Validation Schema Layer (Pydantic v2)"]
+        direction TB
+        T1["• Request / Response models in app/schemas/ (e.g., UserResponse, CourseRead)<br/>• Validates incoming JSON payloads before domain service execution"]
+    end
+
+    subgraph Tier2["2. Domain Service & Entity Mapping Layer (SQLAlchemy 2.0 ORM)"]
+        direction TB
+        T2["• Declarative ORM models in app/models/ (e.g., User, ClassroomCourse, Ticket)<br/>• Defines relationships, foreign keys, constraints, and cascade policies"]
+    end
+
+    subgraph Tier3["3. Storage & Migration Engine Layer (Alembic / PostgreSQL 16)"]
+        direction TB
+        T3["• Migration scripts in alembic/versions/ tracked in alembic_version table<br/>• Executes DDL transactions inside isolated transaction blocks"]
+    end
+
+    Tier1 --> Tier2
+    Tier2 --> Tier3
 ```
 
 ---

@@ -32,29 +32,25 @@ Our frontend testing approach prioritizes behavioral verification over implement
 
 To ensure maintainability and clean separation of concerns, the frontend client mirrors the layered architecture of modern web applications:
 
-```
-+-----------------------------------------------------------------------------------+
-| 1. UI Presentation & Component Layer (React 18 / Tailwind CSS)                    |
-|    - App Router views (app/page.tsx, app/auth/page.tsx)                           |
-|    - Reusable UI cards (GoogleAuthCard.tsx, AcademicHubCard.tsx)                  |
-|    - Accessibility attributes (role, aria-label, tabIndex, focus management)      |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 2. Client Service & State Layer (Hooks / Domain Services)                         |
-|    - Custom React hooks (useAuth, useSchedule, useClassroomSync)                  |
-|    - API client wrappers dispatching requests to FastAPI /api/v1/ endpoints      |
-|    - PWA service worker lifecycle and online/offline event synchronization        |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 3. Storage & Cache Layer (Browser Storage / Service Worker Cache)                 |
-|    - IndexedDB storage for offline course schedules and assignments               |
-|    - LocalStorage / SessionStorage for ephemeral user session metadata            |
-|    - Workbox CacheStorage for static asset and API response caching               |
-+-----------------------------------------------------------------------------------+
+```mermaid
+flowchart TD
+    subgraph Tier1["1. UI Presentation & Component Layer (React 18 / Tailwind CSS)"]
+        direction TB
+        T1["• App Router views (app/page.tsx, app/auth/page.tsx)<br/>• Reusable UI cards (GoogleAuthCard.tsx, AcademicHubCard.tsx)<br/>• Accessibility attributes (role, aria-label, tabIndex, focus management)"]
+    end
+
+    subgraph Tier2["2. Client Service & State Layer (Hooks / Domain Services)"]
+        direction TB
+        T2["• Custom React hooks (useAuth, useSchedule, useClassroomSync)<br/>• API client wrappers dispatching requests to FastAPI /api/v1/ endpoints<br/>• PWA service worker lifecycle and online/offline event synchronization"]
+    end
+
+    subgraph Tier3["3. Storage & Cache Layer (Browser Storage / Service Worker Cache)"]
+        direction TB
+        T3["• IndexedDB storage for offline course schedules and assignments<br/>• LocalStorage / SessionStorage for ephemeral user session metadata<br/>• Workbox CacheStorage for static asset and API response caching"]
+    end
+
+    Tier1 --> Tier2
+    Tier2 --> Tier3
 ```
 
 ### Component Breakdown

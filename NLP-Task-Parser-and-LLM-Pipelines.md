@@ -38,31 +38,25 @@ Architecturally, the pipeline employs a **hybrid, conservative extraction strate
 
 The NLP processing pipeline follows a decoupled three-tier architecture:
 
-```
-+-----------------------------------------------------------------------------------+
-| 1. Controller Layer (FastAPI APIRouter)                                           |
-|    - Endpoint: POST /api/v1/nlp/parse-task                                         |
-|    - Dependency: has_role(["student"]) authentication guard                       |
-|    - Dependency injection: get_task_parser factory initializes provider           |
-|    - Validates ParseTaskRequest constraints (timezone, message length <= 2000)     |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 2. Domain Service Layer (Orchestration & Providers)                              |
-|    - NLPTaskParserService.parse(): Master orchestration workflow                  |
-|    - task_dates.resolve_deadline(): Rule-based temporal evidence extraction       |
-|    - fallback_draft(): Deterministic title and course token isolation             |
-|    - StructuredLLMClient: Protocol adapter for Ollama or Gemini JSON Schema       |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 3. Storage & Contract Layer (Pydantic v2 Models & Transient Cache)                |
-|    - ParseTaskRequest: Input payload with student message and catalog context     |
-|    - TaskDraft: Normalized academic task (title, course, UTC aware due_date)      |
-|    - ParseTaskResponse: Deterministic response envelope (parsed vs clarification) |
-+-----------------------------------------------------------------------------------+
+```mermaid
+flowchart TD
+    subgraph Tier1["1. Controller Layer (FastAPI APIRouter)"]
+        direction TB
+        T1["• Endpoint: POST /api/v1/nlp/parse-task<br/>• Dependency: has_role(['student']) authentication guard<br/>• Dependency injection: get_task_parser factory initializes provider<br/>• Validates ParseTaskRequest constraints (timezone, message length <= 2000)"]
+    end
+
+    subgraph Tier2["2. Domain Service Layer (Orchestration & Providers)"]
+        direction TB
+        T2["• NLPTaskParserService.parse(): Master orchestration workflow<br/>• task_dates.resolve_deadline(): Rule-based temporal evidence extraction<br/>• fallback_draft(): Deterministic title and course token isolation<br/>• StructuredLLMClient: Protocol adapter for Ollama or Gemini JSON Schema"]
+    end
+
+    subgraph Tier3["3. Storage & Contract Layer (Pydantic v2 Models & Transient Cache)"]
+        direction TB
+        T3["• ParseTaskRequest: Input payload with student message and catalog context<br/>• TaskDraft: Normalized academic task (title, course, UTC aware due_date)<br/>• ParseTaskResponse: Deterministic response envelope (parsed vs clarification)"]
+    end
+
+    Tier1 --> Tier2
+    Tier2 --> Tier3
 ```
 
 ### 1. Controller Layer
