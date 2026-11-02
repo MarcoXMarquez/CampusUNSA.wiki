@@ -1,4 +1,4 @@
-# UNSA Moodle iCal Calendar URL Subscription and Ingestion Engine
+# Moodle iCal URL Validation and SSRF Hardening (CWE-918)
 
 ## Table of Contents
 * [Overview & Architectural Context](#overview--architectural-context)
@@ -12,20 +12,20 @@
 
 ## Overview & Architectural Context
 
-Architectural and operational specification for UNSA Moodle iCal Calendar URL Subscription and Ingestion Engine, implemented in fulfillment of User Story #86.
+Architectural and operational specification for Moodle iCal URL Validation and SSRF Hardening (CWE-918), implemented in fulfillment of User Story #91.
 
 * **Target Functional Domain:** Academic Hub
 * **Primary Source Files:**
   * Router / Controller: [backend/app/api/v1/...](backend/app/api/v1/)
   * Service / Business Logic: [backend/app/services/...](backend/app/services/)
   * Persistence / Models: [backend/app/models/...](backend/app/models/)
-* **Associated Issues:** Issue #86
+* **Associated Issues:** Issue #91
 
 ---
 
 ## Anatomy of the Service (Layered Architecture)
 
-Following the standard Oppia web server layered architecture, UNSA Moodle iCal Calendar URL Subscription and Ingestion Engine strictly segregates responsibilities across three isolated tiers:
+Following the standard Oppia web server layered architecture, Moodle iCal URL Validation and SSRF Hardening (CWE-918) strictly segregates responsibilities across three isolated tiers:
 
 ```
 +-----------------------------------------------------------------------------------+
@@ -54,7 +54,7 @@ The following sequence diagram models the end-to-end lifecycle when a client tri
 
 ```mermaid
 ---
-title: UNSA Moodle iCal Calendar URL Subscription and Ingestion Engine Request Flow
+title: Moodle iCal URL Validation and SSRF Hardening (CWE-918) Request Flow
 ---
 sequenceDiagram
     autonumber
