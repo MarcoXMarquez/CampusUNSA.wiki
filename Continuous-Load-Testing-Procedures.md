@@ -92,22 +92,22 @@ sequenceDiagram
 
 ## Locust Workload Scenarios & User Profiles
 
-Workload scenarios are centrally registered in `backend/tests/load/scenarios.py` to ensure complete coverage of core academic and administrative workflows:
+Workload scenarios are centrally registered in `backend/tests/load/scenarios.py` (30 routes as of revision `b2c3d4e5f6a7`, with `steady_duration` scaling proportionally so every endpoint gathers >= 500 samples under 1,000 concurrent simulated users):
 
 | Route / Scenario | Method | Target Role | Expected Status | Architectural Scope |
 | :--- | :--- | :--- | :--- | :--- |
 | `/` | GET | Anonymous | 200 OK | Root health and routing banner |
 | `/api/v1/health` | GET | Anonymous | 200 OK | Database and Redis connectivity probe |
 | `/api/v1/auth/google` | POST | Student | 200 OK | Institutional OAuth claim exchange |
+| `/api/v1/auth/login` | POST | Student | 200 OK | Institutional email/password authentication |
 | `/api/v1/auth/me` | GET | Student | 200 OK | User profile and role verification |
-| `/api/v1/tickets/all` | GET | Secretary | 200 OK | Administrative helpdesk queue inspection |
-| `/api/v1/tickets/all` | GET | Student | 403 Forbidden | RBAC security enforcement under concurrency |
-| `/api/v1/classroom/courses` | GET | Student | 200 OK | Synced course listing retrieval |
-| `/api/v1/classroom/assignments` | GET | Student | 200 OK | Coursework and deadline aggregation |
-| `/api/v1/classroom/sync` | POST | Student | 200 OK | Google Classroom synchronization trigger |
-| `/api/v1/dutic/courses` | GET | Student | 200 OK | DUTIC Moodle academic courses |
-| `/api/v1/dutic/assignments` | GET | Student | 200 OK | DUTIC assignment deadline feed |
-| `/api/v1/dutic/sync` | POST | Student | 200 OK | DUTIC Moodle background synchronization |
+| `/api/v1/tickets/all` | GET | Secretary / Student | 200 OK / 403 Forbidden | Secretary queue inspection and RBAC matrix denial |
+| `/api/v1/classroom/courses`, `/assignments`, `/sync` | GET / POST | Student | 200 OK | Legacy Classroom retrieval and mocked sync |
+| `/api/v1/classroom/assignments/{id}/completion` | PATCH | Student | 200 OK | Optimistic completion toggle throughput |
+| `/api/v1/courses/catalog`, `/enrolled`, `/pending-links`, `/assignments` | GET | Student | 200 OK | Unified 2017/2025 curriculum catalog and student courses |
+| `/api/v1/courses/sources/{id}/link`, `/enrolled/{code}/groups` | POST / PATCH | Student | 200 OK | Idempotent shared source link and per-student `A-F` group update |
+| `/api/v1/courses/enrolled/{code}/schedule` | GET / PUT | Student | 200 OK | Collaborative group timetable fetch and dirty-checked upsert |
+| `/api/v1/dutic/courses`, `/assignments`, `/sync`, `/ical/*` | GET / POST | Student | 200 OK | DUTIC Moodle RPC and iCal subscription endpoints |
 | `/api/v1/nlp/parse-task` | POST | Student | 200 OK | Natural language task parsing service |
 
 ---

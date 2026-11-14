@@ -25,147 +25,106 @@ CampusUNSA resolves this challenge through an offline-resilient class schedule e
 
 ---
 
-## Schedule Calculation & Multi-Tier Caching Flow
+## Schedule Calculation & Shared Persistence Flow
 
-The following sequence details how the Next.js Progressive Web Application queries and caches the weekly matrix and next-class countdown:
+`HorarioView.tsx` (Stitch screen `8f97c6827b2340879e45669f1eaa5cbb`) replaces the placeholder calendar tab inside `MainNavigation.tsx`, keeping the 5-tab bottom bar (`Tareas`, `Horario`, `+`, `Hugo`, `Ajustes`) and activating dark OLED bottom bar chrome (`useDarkBottomBar`). The diagram below documents how shared section schedules flow between PostgreSQL and the client PWA:
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor Student as UNSA Student
-    participant PWA as Next.js 14 PWA
-    participant ServiceWorker as Workbox Service Worker
-    participant IdbStorage as IndexedDB (Client Cache)
-    participant Router as Schedule Router (/api/v1/schedule)
-    participant RedisCache as Redis 7 (schedule:cui)
-    participant DomainService as ScheduleCalculatorService
-    participant Database as PostgreSQL (courses, schedules)
+    participant PWA as Next.js 14 PWA (HorarioView)
+    participant Router as Courses Router (/api/v1/courses)
+    participant Repo as AcademicSyncRepository
+    participant Database as PostgreSQL (course_schedule_blocks)
 
-    Student->>PWA: Open "Campus Logistics & Schedule"
-    PWA->>ServiceWorker: Check cached schedule state
-    ServiceWorker->>IdbStorage: Query local schedule store
-    alt Offline Mode (Zero connectivity)
-        IdbStorage-->>PWA: Return cached schedule (< 500ms)
-        PWA-->>Student: Render weekly matrix & cached countdown
-    else Online Mode (Network available)
-        PWA->>Router: GET /api/v1/schedule/next-class (Bearer JWT)
-        Router->>RedisCache: GET schedule:cui (15m TTL)
-        alt Cache Hit in Redis
-            RedisCache-->>Router: Serialized JSON Schedule
-        else Cache Miss in Redis
-            Router->>DomainService: calculate_next_session(user_id, reference_time)
-            DomainService->>Database: Query enrolled courses & schedule_json
-            Database-->>DomainService: Course schedule records
-            DomainService->>DomainService: Filter upcoming slot & compute remaining minutes
-            DomainService-->>Router: NextClassResponse model
-            Router->>RedisCache: SETEX schedule:cui 900 NextClassResponse
-        end
-        Router-->>PWA: HTTP 200 OK (JSON response)
-        PWA->>IdbStorage: StaleWhileRevalidate write update
-        PWA-->>Student: Render real-time countdown & pavilion locator
-    end
+    Student->>PWA: Open "Horario" tab
+    PWA->>Router: GET /api/v1/courses/enrolled & GET /api/v1/courses/assignments
+    Router->>Repo: list_courses(user_id) & load matching CourseScheduleBlock rows
+    Database-->>Repo: Shared blocks keyed by (course_code, term, component_type, group_code)
+    Repo-->>Router: AcademicCourseResponse[] with schedule_blocks
+    Router-->>PWA: HTTP 200 OK (courses + schedule_blocks + submission counts)
+    PWA->>PWA: Evaluate "Siguiente" hero card in America/Lima (UTC-5)
+    PWA-->>Student: Render next session countdown, weekly blocks, and pending counters
+
+    Student->>PWA: Edit blocks or switch group (A-F)
+    PWA->>Router: PUT /api/v1/courses/enrolled/{course_code}/schedule
+    Router->>Repo: Update user_course_enrollments & dirty-checked course_schedule_blocks
+    Repo->>Database: Commit collaborative group timetable
+    Database-->>Router: Return updated AcademicCourseResponse
+    Router-->>PWA: HTTP 200 OK (shared across classmates in same group)
 ```
 
 ---
 
 ## Layered Web Server Implementation
 
-The schedule and campus logistics engine is organized across standard architectural tiers:
+The shared schedule subsystem is organized across FastAPI controllers, repository batching, and SQLAlchemy 2.0 relational storage:
 
-### Controller Layer: Academic Schedule Router
+### Controller Layer: Courses & Schedule Endpoints
 
-The controller layer (modeled in `backend/app/api/v1/` routes) unpacks authenticated claims and maps parameters to domain calculators:
+Exposed in `backend/app/api/v1/courses.py`, authenticated endpoints retrieve and atomically update schedule blocks per `(course_code, term, component_type, group_code)`:
 
 ```python
-@router.get("/next-class", response_model=NextClassResponse)
-def get_next_class(
+@router.get("/enrolled/{course_code}/schedule", response_model=List[CourseScheduleBlockResponse])
+def get_enrolled_course_schedule(
+    course_code: str,
+    theory_group: Optional[str] = None,
+    lab_group: Optional[str] = None,
     current_user: User = Depends(_resolve_authenticated_user),
     db: Session = Depends(get_db),
-    redis_client: Redis = Depends(get_redis),
-) -> NextClassResponse:
-    """Calculates the upcoming academic session for the student.
-    Leverages Redis 15-minute TTL caching to reduce database load.
-    """
-    cache_key = f"schedule:{current_user.id}"
-    cached = redis_client.get(cache_key)
-    if cached:
-        return NextClassResponse.model_validate_json(cached)
-
-    calculator = ScheduleCalculatorService(db=db)
-    result = calculator.compute_next_session(user_id=current_user.id)
-    redis_client.setex(cache_key, 900, result.model_dump_json())
-    return result
+) -> List[CourseScheduleBlockResponse]:
+    """Lists shared schedule blocks for a catalog course and optional A-F groups."""
+    repo = AcademicSyncRepository(db)
+    return repo.list_course_schedule_blocks(
+        user_id=current_user.id,
+        course_code=course_code,
+        theory_group=theory_group,
+        lab_group=lab_group,
+    )
 ```
 
-### Service Layer: ScheduleCalculator Engine
+### Service Layer: Client Countdown & Timezone Evaluation
 
-Encapsulates core business logic for computing minutes remaining, handling current in-progress classes, and identifying upcoming courses:
+`HorarioView.tsx` evaluates all blocks matching the student's `theory_group` and `lab_group` (`A-F`) using `Intl.DateTimeFormat(..., { timeZone: "America/Lima" })`:
+* **`IN_PROGRESS`:** `"En curso · termina en ..."` when `now` falls between `start_time` and `end_time`.
+* **`UPCOMING_TODAY` / `UPCOMING_NEXT`:** `"Siguiente · en ..."` within the same day, or `"Siguiente · <Dia> HH:MM"` when rolling over to the next academic day (`day_of_week` 1..7).
+* **Empty Timetable Guidance:** Prompts the student to tap `"Editar horario"` when no blocks exist for their group yet.
 
-```python
-class ScheduleCalculatorService:
-    def __init__(self, db: Session, local_tz: ZoneInfo = ZoneInfo("America/Lima")):
-        self.db = db
-        self.local_tz = local_tz
+### Storage Layer: Shared Group CourseScheduleBlock Schema
 
-    def compute_next_session(
-        self, user_id: uuid.UUID, reference_time: Optional[datetime] = None
-    ) -> NextClassResponse:
-        now = reference_time or datetime.now(timezone.utc)
-        local_now = now.astimezone(self.local_tz)
-        current_weekday = local_now.strftime("%A").lower()
-
-        slots = self._fetch_sorted_weekly_slots(user_id=user_id)
-        # Search for upcoming session today or roll over to following academic days
-        for slot in slots:
-            if slot.day_of_week == current_weekday and slot.start_time > local_now.time():
-                diff_minutes = int((datetime.combine(local_now.date(), slot.start_time) - local_now).total_seconds() / 60)
-                return NextClassResponse(
-                    status="UPCOMING",
-                    course_name=slot.course_name,
-                    classroom_code=slot.classroom_code,
-                    pavilion_name=slot.pavilion_name,
-                    minutes_remaining=diff_minutes,
-                )
-        return NextClassResponse(status="NO_MORE_CLASSES_TODAY")
-```
-
-### Storage & Caching Layer: Relational, Redis & IndexedDB
-
-Relational storage persists course definitions with embedded JSON schedules, while Redis and IndexedDB serve as multi-tier performance accelerators:
+Defined in `backend/app/models/classroom.py` (Alembic revision `b2c3d4e5f6a7`), schedule blocks are shared collaboratively among all students enrolled in the same `(course_code, term, component_type, group_code)`:
 
 ```python
-class CourseSchedule(Base):
-    __tablename__ = "course_schedules"
+class CourseScheduleBlock(Base):
+    __tablename__ = "course_schedule_blocks"
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    course_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("classroom_courses.id"), nullable=False)
-    day_of_week: Mapped[str] = mapped_column(String(20), nullable=False)
-    start_time: Mapped[time] = mapped_column(Time, nullable=False)
-    end_time: Mapped[time] = mapped_column(Time, nullable=False)
-    classroom_code: Mapped[str] = mapped_column(String(50), nullable=False)
-    pavilion_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    course_code: Mapped[str] = mapped_column(ForeignKey("course_catalog.code", ondelete="CASCADE"), nullable=False)
+    term: Mapped[str] = mapped_column(String(16), default="2026B", nullable=False)
+    component_type: Mapped[str] = mapped_column(String(20), nullable=False)  # TEORIA | LABORATORIO
+    group_code: Mapped[str] = mapped_column(String(4), nullable=False)       # A..F
+    day_of_week: Mapped[int] = mapped_column(Integer, nullable=False)        # 1=Mon .. 7=Sun
+    start_time: Mapped[str] = mapped_column(String(5), nullable=False)       # HH:MM
+    end_time: Mapped[str] = mapped_column(String(5), nullable=False)         # HH:MM
+    room: Mapped[str] = mapped_column(String(80), nullable=False)
 ```
 
 ---
 
 ## Data Models, Pavilions & Endpoint Contracts
 
-### Campus Logistics & Pavilions Mapping
+### Campus Logistics & Schedule Visual Spec
 
-| Campus Area | Pavilion Name | Common Room Codes | Typical Faculties |
-|---|---|---|---|
-| **Área de Ingenierías** | Pabellón de Sistemas | `SIS-101`, `SIS-204`, `LAB-SIS-1` | Escuela Profesional de Ingeniería de Sistemas |
-| **Área de Ingenierías** | Pabellón de Civil | `CIV-201`, `CIV-305` | Ingeniería Civil, Sanitaria |
-| **Área de Sociales** | Pabellón Central Sociales | `SOC-102`, `SOC-201` | Derecho, Economía, Administración |
-| **Área de Biomédicas** | Pabellón de Medicina | `MED-101`, `LAB-ANAT` | Medicina Humana, Enfermería |
+* **Stitch Palette (`8f97c6827b2340879e45669f1eaa5cbb`):** Pure `#000000` canvas background, `#1b080b` hero surface with `#3e1117` crimson hairline border, `#f26c6d` status accents, monospace aligned session rows (`Lun 08:40-10:20 · Aula 204`), and submission counters (`X/Y entregas · Z pendiente(s)` in `#f87171` when pending `Z > 0`).
+* **`PENDING_LINK` Management:** Unmatched external Classroom/Moodle spaces render in a compact section below `MIS CURSOS`, letting students pick the catalog course, component, and group via `POST /api/v1/courses/sources/{source_id}/link`.
 
-### Schedule API Endpoints Matrix
-
-| Method | Endpoint | Auth Level | Purpose | Caching Policy |
+| Method | Endpoint | Auth Level | Purpose | Persistence Scope |
 |---|---|---|---|---|
-| `GET` | `/api/v1/schedule/weekly` | Bearer (Student) | Returns full Monday-Saturday class schedule matrix | Redis 15-minute TTL, IndexedDB mirror |
-| `GET` | `/api/v1/schedule/next-class` | Bearer (Student) | Computes real-time next-class countdown and room | Redis 5-minute TTL, dynamic evaluation |
-| `POST` | `/api/v1/schedule/refresh` | Bearer (Student) | Purges Redis cache key and forces recalculation | No-cache, invalidates `schedule:cui` |
+| `GET` | `/api/v1/courses/enrolled` | Bearer | Returns enrolled courses with batch-loaded `schedule_blocks` | PostgreSQL shared by section |
+| `GET` | `/api/v1/courses/enrolled/{course_code}/schedule` | Bearer | Previews blocks for candidate `theory_group` / `lab_group` (`A-F`) | Read-only query |
+| `PUT` | `/api/v1/courses/enrolled/{course_code}/schedule` | Bearer | Saves student `A-F` groups and dirty-checked shared weekly blocks | Atomic transaction |
+| `PATCH` | `/api/v1/courses/enrolled/{course_code}/groups` | Bearer | Updates personal `theory_group` / `lab_group` (`A-F`) | Per-student enrollment |
 
 ---
 
@@ -182,22 +141,19 @@ class CourseSchedule(Base):
 The scheduling domain engine and API routes are covered by comprehensive Pytest suites:
 
 ```bash
-# Execute isolated schedule calculation test suite
-docker compose exec backend python -m pytest tests/ -k schedule -v
+# Execute backend schedule test suite (test_course_schedule.py)
+docker compose exec backend python -m pytest tests/test_course_schedule.py -v
 
-# Run coverage audit ensuring >= 80% line coverage
-docker compose exec backend python -m pytest tests/ -k schedule --cov=app.services --cov-report=term-missing
-
-# Run frontend schedule matrix component tests
-docker compose exec frontend npm run test -- ScheduleGrid
+# Execute unified frontend HorarioView tests (Vitest)
+docker compose exec frontend npm run test -- HorarioView
 ```
 
 ### Verified Scenarios in Test Suite
 
-1. `test_next_class_midday_transition`: Verifies correct countdown computation when morning classes conclude.
-2. `test_next_class_weekend_boundary`: Validates seamless rollover from Friday evening to Monday morning.
-3. `test_next_class_in_progress`: Confirms status `IN_PROGRESS` when student is currently attending a session.
-4. `test_redis_caching_invalidation`: Verifies cache purge when courses or enrollments are updated.
+1. `test_enrolled_courses_include_empty_schedule_blocks_by_default`: Confirms default empty schedule list before blocks are configured.
+2. `test_put_course_schedule_persists_multiple_sessions_updates_and_deletes`: Verifies multi-session (`Lun`/`Mie`) persistence, updates, and clean removal via `PUT /api/v1/courses/enrolled/{course_code}/schedule`.
+3. `test_schedule_blocks_are_shared_across_students_in_same_group`: Proves collaborative visibility between classmates in the same `(course_code, component_type, group_code)` while isolating other sections.
+4. `HorarioView.test.tsx`: Verifies the 6 mandatory states (`loading`, `empty`, `offline`, `expired`, `syncError`, long-content clamp), `America/Lima` hero countdown, and schedule/pending-link modals.
 
 ---
 

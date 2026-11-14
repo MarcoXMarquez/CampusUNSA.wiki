@@ -18,10 +18,10 @@
 
 The Academic Task Board is CampusUNSA's central student productivity nexus. In traditional university workflows, academic obligations are scattered across distinct Google Classrooms, disparate Moodle course sections, and conversational exchanges on informal WhatsApp study groups. Consequently, students struggle with deadline visibility and mismanage preparation times.
 
-The Academic Task Board solves this through a unified, multi-channel aggregation engine coupled with an automated urgency traffic light system. Assignments pulled from Google Classroom, coursework extracted from DUTIC Moodle, and ad-hoc deadlines extracted by the NLP engine from natural language WhatsApp messages converge into a single, offline-first Kanban board.
+The Academic Task Board solves this through a unified, multi-channel aggregation engine backed by the official **UNSA Curriculum Catalog (2017 & 2025 study plans, 158 courses)**, an automated urgency traffic light system, optimistic task completion updates, and a Stitch-first first-time sync onboarding flow (`TareasSyncView.tsx`). Assignments pulled from Google Classroom, coursework extracted from DUTIC Moodle, and NLP-parsed deadlines converge into unified student courses without duplicating overlapping subjects between Classroom and Moodle.
 
 > [!NOTE]
-> All deadlines across Google Classroom, DUTIC Moodle, and conversational messages are normalized into strict UTC ISO-8601 timestamps upon ingestion. The dynamic urgency classification (Red, Yellow, Green) is evaluated in real time on both the server API and client PWA against the student's current system clock.
+> All deadlines across Google Classroom, DUTIC Moodle, and conversational messages are normalized into strict UTC ISO-8601 timestamps upon ingestion. Since revision `a1b2c3d4e5f6`, `CurriculumResolverService` deterministically merges external Classroom and DUTIC spaces into a shared `course_catalog` entry via `CODE_MATCH`, `NAME_MATCH`, and inferred curriculum year (`2017` / `2025`), storing individual student sections (`theory_group`, `lab_group` `A-F`) in `user_course_enrollments`.
 
 ---
 
@@ -111,9 +111,9 @@ class NLPTaskParserService:
         )
 ```
 
-### Storage Layer: Unified Assignment & Task Schema
+### Storage & Resolution Layer: Unified Catalog, Shared Sources & Completion Tracking
 
-Persisted in PostgreSQL 16 (`backend/app/models/classroom.py`), the model supports polymorphic task origins and tracks completion state:
+Persisted in PostgreSQL 16 (`backend/app/models/classroom.py`, `backend/app/services/curriculum_resolver.py`, and `backend/app/api/v1/courses.py`), academic data separates global curriculum catalogs (`CourseCatalog`, `158` courses: `71` from 2017 + `87` from 2025) and shared platform spaces (`CourseExternalSource`) from per-student enrollments (`UserCourseEnrollment` with `theory_group`/`lab_group` `A-F`) and task completion state (`ClassroomAssignment.is_completed`):
 
 ```python
 class ClassroomAssignment(Base):
@@ -121,28 +121,44 @@ class ClassroomAssignment(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4, index=True)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    course_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("classroom_courses.id", ondelete="CASCADE"), nullable=False)
+    external_source_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("course_external_sources.id", ondelete="CASCADE"), nullable=False
+    )
     classroom_assignment_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     title: Mapped[str] = mapped_column(String(500), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     due_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     state: Mapped[str] = mapped_column(String(50), default="PUBLISHED", nullable=False)
     origin: Mapped[str] = mapped_column(String(50), default="classroom", nullable=False)
+    is_completed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 ```
 
 ---
 
-## Urgency Traffic Light Windows & Data Schemas
+## Curriculum Unification, Endpoints & Task Board Contracts
+
+### Unified Course & Completion API Endpoints
+
+| Method | Endpoint | Purpose | Auth Required |
+|---|---|---|---|
+| `GET` | `/api/v1/courses/catalog` | Lists seeded 2017/2025 UNSA curriculum catalog courses (158 total) | Bearer |
+| `GET` | `/api/v1/courses/enrolled` | Lists unified official courses (`LINKED`), shared sources, schedules, and `PENDING_LINK` items | Bearer |
+| `GET` | `/api/v1/courses/pending-links` | Lists external courses awaiting manual mapping by the student | Bearer |
+| `POST` | `/api/v1/courses/sources/{source_id}/link` | Globally binds a `CourseExternalSource` to an official `course_code` + optional student group | Bearer |
+| `PATCH` | `/api/v1/courses/enrolled/{course_code}/groups` | Updates caller's `theory_group` and `lab_group` (`A-F`) | Bearer |
+| `GET` | `/api/v1/courses/assignments` | Returns unified assignments annotated with `course_code` for task board and schedule counters | Bearer |
+| `PATCH` | `/api/v1/classroom/assignments/{assignment_id}/completion` | Persists optimistic completion toggles (`is_completed`) for the owning student | Bearer |
 
 ### Urgency Classification Thresholds
 
 | Traffic Light Level | Time Window Remaining | Visual Indicator | Recommended Student Action |
 |---|---|---|---|
-| **Critical Urgency** | `< 24 hours` | Red Badge | Immediate priority; pending submission requires submission |
-| **Approaching Deadline** | `24 hours to 72 hours` | Yellow Badge | Active work; schedule preparation session |
-| **Standard / Low Urgency** | `> 72 hours` (or no date) | Green Badge | Normal pacing; review instructions and resources |
+| **Critical Urgency** | `< 24 hours` | Red Badge (`#FF3B30` / `#FF453A`) | Immediate priority; pending submission requires action |
+| **Approaching Deadline** | `24 hours to 72 hours` | Yellow Badge (`#FFCC00` / `#FFD60A`) | Active work; schedule preparation session |
+| **Standard / Low Urgency** | `> 72 hours` (or no date) | Green Badge (`#34C759` / `#30D158`) | Normal pacing; review instructions and resources |
+| **Completed Section** | Done (`is_completed = true`) | Collapsible Completed Bucket | Optimistically moved on click in `TaskDetailSheet.tsx` |
 
-### Task Board Schema Contracts
+### Task Board & Resolution Schema Contracts
 
 | Field Name | Type | Model/Schema | Constraints & Semantics |
 |---|---|---|---|
@@ -151,6 +167,7 @@ class ClassroomAssignment(Base):
 | `timezone` | `string` | `ParseTaskRequest` | Valid IANA time zone (default `America/Lima` / `UTC`) |
 | `status` | `enum` | `ParseTaskResponse` | `parsed` or `needs_clarification` |
 | `origin` | `string` | `ClassroomAssignment` | Origin identifier (`classroom`, `moodle`, `whatsapp`, `manual`) |
+| `resolution_strategy` | `enum` | `CurriculumResolverService` | `CODE_MATCH`, `NAME_MATCH`, `TASK_HINT`, or `UNRESOLVED` |
 
 ---
 

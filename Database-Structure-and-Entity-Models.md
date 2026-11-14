@@ -36,23 +36,29 @@ The following entity-relationship diagram documents the schema structure, cardin
 ```mermaid
 erDiagram
     USERS ||--|| USER_PROFILES : "1-to-1 profile"
-    USERS ||--o{ CLASSROOM_COURSES : "enrolled courses"
-    USERS ||--o{ CLASSROOM_ASSIGNMENTS : "assigned coursework"
-    CLASSROOM_COURSES ||--o{ CLASSROOM_ASSIGNMENTS : "contains"
+    USERS ||--o{ USER_COURSE_ENROLLMENTS : "selects A-F groups"
+    USERS ||--o{ USER_EXTERNAL_COURSES : "follows sources"
+    USERS ||--o{ CLASSROOM_ASSIGNMENTS : "tracks completion"
     USERS ||--o{ TICKETS : "files as student"
     USERS ||--o{ TICKETS : "assigned as secretary"
+    COURSE_CATALOG ||--o{ COURSE_EXTERNAL_SOURCES : "links external spaces"
+    COURSE_CATALOG ||--o{ USER_COURSE_ENROLLMENTS : "enrolled catalog"
+    COURSE_CATALOG ||--o{ COURSE_SCHEDULE_BLOCKS : "shared group timetable"
+    COURSE_EXTERNAL_SOURCES ||--o{ USER_EXTERNAL_COURSES : "membership"
+    COURSE_EXTERNAL_SOURCES ||--o{ CLASSROOM_ASSIGNMENTS : "ingests coursework"
 
     USERS {
         uuid id PK
         string email UK
         string cui UK
         string role
-        string phone_number UK
+        string password_hash
+        text google_refresh_token
+        text moodle_calendar_url
+        int inferred_curriculum_year
         boolean is_active
-        string classroom_sync_status
-        datetime last_classroom_sync_at
-        datetime created_at
-        datetime updated_at
+        string google_classroom_sync_status
+        string moodle_calendar_sync_status
     }
 
     USER_PROFILES {
@@ -65,31 +71,55 @@ erDiagram
         string avatar_url
     }
 
-    CLASSROOM_COURSES {
+    COURSE_CATALOG {
+        string code PK
+        string name
+        string normalized_name
+        int curriculum_year
+        int semester
+        string component_types
+    }
+
+    COURSE_EXTERNAL_SOURCES {
+        uuid id PK
+        string origin
+        string external_course_id
+        string raw_name
+        string course_code FK
+        string component_type
+        string mapping_status
+    }
+
+    USER_COURSE_ENROLLMENTS {
         uuid id PK
         uuid user_id FK
-        string classroom_course_id
-        string name
-        string section
-        string alternate_link
-        datetime created_at
-        datetime updated_at
+        string course_code FK
+        string theory_group
+        string lab_group
+    }
+
+    COURSE_SCHEDULE_BLOCKS {
+        uuid id PK
+        string course_code FK
+        string term
+        string component_type
+        string group_code
+        int day_of_week
+        string start_time
+        string end_time
+        string room
     }
 
     CLASSROOM_ASSIGNMENTS {
         uuid id PK
         uuid user_id FK
-        uuid course_id FK
+        uuid external_source_id FK
         string classroom_assignment_id
         string title
-        text description
         datetime due_date
-        float max_points
         string state
-        string alternate_link
         string origin
-        datetime created_at
-        datetime updated_at
+        boolean is_completed
     }
 
     TICKETS {
@@ -116,10 +146,13 @@ Located in `backend/app/models/user.py`:
 * **`User` Entity:** Serves as the central security and identity root for the entire platform. Tracks institutional email, student ID (CUI), role (`student`, `secretary`, `admin`), phone binding for WhatsApp OTP, and academic sync status.
 * **`UserProfile` Entity:** Extends `User` via a strict 1-to-1 relationship with `uselist=False` and `cascade="all, delete-orphan"`. Stores university metadata including student full name, faculty, school, campus location, and avatar image URI.
 
-### ClassroomCourse and ClassroomAssignment Entities
+### Unified Curriculum, External Sources & Schedule Entities
 Located in `backend/app/models/classroom.py`:
-* **`ClassroomCourse` Entity:** Represents an academic course section enrolled by a student. Deduplicated using the composite unique constraint `uq_user_classroom_course` on `(user_id, classroom_course_id)`.
-* **`ClassroomAssignment` Entity:** Represents coursework, homework, lab reports, or exams pulled from Google Classroom or DUTIC Moodle. Enforces the composite unique constraint `uq_user_classroom_assignment` on `(user_id, classroom_assignment_id)`. Includes dedicated B-tree indexes on `due_date` to accelerate chronological schedule queries.
+* **`CourseCatalog` (`course_catalog`):** Seeded with 158 official UNSA Sistemas courses (71 from the 2017 study plan + 87 from the 2025 study plan) keyed by 7-digit official `code`.
+* **`CourseExternalSource` (`course_external_sources`):** Shared platform course spaces (`origin` in `classroom`/`moodle`, unique on `(origin, external_course_id)`) linked to `course_catalog.code` (`LINKED`) or awaiting student resolution (`PENDING_LINK`).
+* **`UserCourseEnrollment` (`user_course_enrollments`) & `UserExternalCourse` (`user_external_courses`):** Per-student enrollments holding personal `theory_group` and `lab_group` selections (`A-F`) cleanly isolated from shared external source mappings.
+* **`CourseScheduleBlock` (`course_schedule_blocks`):** Shared collaborative timetable blocks keyed by `(course_code, term, component_type, group_code)` supporting `TEORIA`/`LABORATORIO` and multiple weekly sessions (`day_of_week` 1..7, `start_time`, `end_time`, `room`).
+* **`ClassroomAssignment` (`classroom_assignments`):** Coursework assignments linked to `external_source_id`, deduplicated per `(user_id, classroom_assignment_id)`, tracking completion via `is_completed` (`d5e6f7a8b9c0`).
 
 ### Student Helpdesk Ticket Entity
 Located in `backend/app/models/ticket.py`:
@@ -199,13 +232,16 @@ sequenceDiagram
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `users` | `id` | UUID | No | Primary Key, Indexed | Unique system identifier for student or staff |
 | `users` | `email` | VARCHAR(255) | No | Unique, Indexed | Institutional `@unsa.edu.pe` email address |
-| `users` | `cui` | VARCHAR(20) | Yes | Unique, Indexed | UNSA University Student Code (CUI) |
-| `users` | `role` | VARCHAR(50) | No | Default: 'student' | System role (`student`, `secretary`, `admin`) |
-| `users` | `classroom_sync_status` | VARCHAR(50) | No | Default: 'NOT_SYNCED' | Sync lifecycle status (`NOT_SYNCED`, `SYNCED`, `ERROR`) |
-| `user_profiles` | `user_id` | UUID | No | FK(`users.id`), Unique, Indexed | 1-to-1 foreign key with cascading delete |
-| `user_profiles` | `full_name` | VARCHAR(255) | No | None | Student or secretary formal full name |
-| `classroom_courses` | `classroom_course_id` | VARCHAR(100) | No | UniqueConstraint(`user_id`, `classroom_course_id`) | External course identifier from Google Classroom |
+| `users` | `password_hash` | VARCHAR(255) | Yes | Nullable | Salted PBKDF2 password hash for email login (`e7f8a9b0c1d2`) |
+| `users` | `google_refresh_token` | TEXT | Yes | Nullable | Fernet-encrypted OAuth refresh token (`f87191643012`) |
+| `users` | `moodle_calendar_url` | TEXT | Yes | Nullable | Fernet-encrypted Moodle iCal export URL (`f33782ec2f36`) |
+| `users` | `inferred_curriculum_year` | INTEGER | Yes | Nullable | Student inferred UNSA plan (`2017` or `2025`, `a1b2c3d4e5f6`) |
+| `course_catalog` | `code` | VARCHAR(20) | No | Primary Key | Official 7-digit UNSA curriculum course code |
+| `course_external_sources` | `origin`, `external_course_id` | VARCHAR | No | Unique(`origin`, `external_course_id`) | Shared Classroom/Moodle space linked to catalog |
+| `user_course_enrollments` | `user_id`, `course_code` | UUID, VARCHAR(20) | No | Unique(`user_id`, `course_code`) | Per-student `theory_group` and `lab_group` (`A-F`) |
+| `course_schedule_blocks` | `course_code`, `term`, `component_type`, `group_code` | VARCHAR, INT | No | FK(`course_catalog.code`), Indexed | Shared weekly class sessions and classrooms (`b2c3d4e5f6a7`) |
 | `classroom_assignments` | `classroom_assignment_id` | VARCHAR(100) | No | UniqueConstraint(`user_id`, `classroom_assignment_id`) | External coursework ID for idempotent upsert |
+| `classroom_assignments` | `is_completed` | BOOLEAN | No | Default: false | Student task completion toggle (`d5e6f7a8b9c0`) |
 | `classroom_assignments` | `due_date` | TIMESTAMPTZ | Yes | Indexed (`idx_classroom_assignments_due_date`) | Assignment deadline in UTC |
 | `tickets` | `tracking_code` | VARCHAR(32) | No | Unique, Indexed | Public alphanumeric ticket identifier |
 | `tickets` | `status` | VARCHAR(20) | No | CheckConstraint, Indexed | Lifecycle status (`OPEN`, `IN_REVIEW`, `RESOLVED`, `CLOSED`) |

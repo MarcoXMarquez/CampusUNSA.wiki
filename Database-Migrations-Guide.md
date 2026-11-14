@@ -121,7 +121,14 @@ The repository maintains an immutable history of database revisions in `backend/
 | :--- | :--- | :--- | :--- |
 | `b8aa7a68c948` | `create_users_and_user_profiles_tables` | `users`, `user_profiles` | Authentication & Identity |
 | `c3d4e5f6a7b8` | `add_staff_ticket_queue` | `tickets`, `ticket_comments` | Helpdesk & Secretary Queue |
-| `3e11c2a5ecd6` | `create_classroom_courses_and_` | `classroom_courses`, `classroom_coursework`, `submissions` | Academic Sync & Classroom |
+| `3e11c2a5ecd6` | `create_classroom_courses_and_` | `classroom_courses`, `classroom_assignments` | Academic Sync & Classroom |
+| `f87191643012` | `add_google_refresh_token_to_users` | `users.google_refresh_token`, Classroom sync columns | Google Classroom OAuth |
+| `f33782ec2f36` | `add_moodle_calendar_url_to_users` | `users.moodle_calendar_url`, Moodle sync columns | DUTIC Moodle iCal |
+| `d5e6f7a8b9c0` | `add_assignment_completion` | `classroom_assignments.is_completed` | Urgency Task Board |
+| `e7f8a9b0c1d2` | `add_password_hash_to_users` | `users.password_hash` | Institutional Email Auth |
+| `f9a0b1c2d3e4` | `add_origin_to_classroom_courses` | `classroom_courses.origin` | Multi-Origin Course Sync |
+| `a1b2c3d4e5f6` | `unify_course_catalog_sources_and_enrollments` | `course_catalog`, `course_external_sources`, `user_course_enrollments`, `user_external_courses`, `users.inferred_curriculum_year` | Curriculum Unification |
+| `b2c3d4e5f6a7` | `add_course_schedule_blocks` | `course_schedule_blocks` | Shared Section Schedules |
 
 ---
 
