@@ -3,10 +3,10 @@
 ## Table of Contents
 * [Offline Architectural Context and UNSA Campus Constraints](#offline-architectural-context-and-unsa-campus-constraints)
 * [Dual-Tier Storage Architecture](#dual-tier-storage-architecture)
-* [PWA Service Worker Caching Strategies](#pwa-service-worker-caching-strategies)
-* [Client-Side IndexedDB Schema and Object Stores](#client-side-indexeddb-schema-and-object-stores)
-* [End-to-End Offline Read and Synchronization Lifecycle](#end-to-end-offline-read-and-synchronization-lifecycle)
-* [Layered Architecture: Offline Sync Pipeline](#layered-architecture-offline-sync-pipeline)
+* [Native Service Worker Caching Strategies](#native-service-worker-caching-strategies)
+* [Client-Side IndexedDB Schema and Sync Snapshots](#client-side-indexeddb-schema-and-sync-snapshots)
+* [End-to-End Offline Read and Reconnection Lifecycle](#end-to-end-offline-read-and-reconnection-lifecycle)
+* [Layered Architecture: Frontend Offline Orchestration](#layered-architecture-frontend-offline-orchestration)
 * [Offline Capabilities and Storage Strategy Matrix](#offline-capabilities-and-storage-strategy-matrix)
 * [Actionable Testing and Verification Runbooks](#actionable-testing-and-verification-runbooks)
 * [Related Architecture Documentation](#related-architecture-documentation)
@@ -17,201 +17,167 @@
 
 The physical infrastructure of Universidad Nacional de San Agustin de Arequipa (UNSA)—especially within the Area de Ingenierias and Paucarpata faculties—features dense reinforced concrete pavilions that frequently obstruct 4G and 5G cellular connectivity. Under these real-world conditions, conventional single-page web applications fail completely, preventing students from consulting class schedules, classroom assignments, and exam deadlines.
 
-To solve this challenge, CampusUNSA mandates strict offline-first resilience codified in Non-Functional Requirement NFR-02:
-* All cached academic schedules, course syllabi, and active task lists must render in under **500 ms** on mobile devices without an active network connection.
-* User actions performed offline (e.g., creating personal reminders, updating task checklists, drafting support tickets) must be stored locally in an IndexedDB outbox queue and automatically reconciled once network connectivity is reestablished.
+To solve this challenge, CampusUNSA mandates strict offline-first resilience codified in SRS `REQ-06` and `REQ-37`:
+* Cached academic schedules, enrolled course groups, and active task boards render immediately from local storage on reload without falling back to the initial onboarding wizard (`TareasSyncView`) or browser offline error screens (`~150 ms` verified render time in Chromium).
+* Switching between `Hoy`, `Horario`, and course tabs works offline seamlessly via unified dual persistence (`localStorage` synchronous read + `IndexedDB` mirror + Service Worker `CacheStorage`).
+* Transitioning back online automatically triggers TanStack Query `onlineManager` synchronization, Background Sync notifications, and background session re-validation.
 
 > [!NOTE]
-> Offline resilience relies on standard browser APIs (Service Worker, Cache Storage, and IndexedDB) requiring zero third-party mobile native frameworks. This guarantees seamless PWA installation and operation across low-end Android smartphones and desktop browsers alike.
+> Offline resilience in CampusUNSA is built exclusively on native Web Platform APIs (`Service Worker` at `frontend/public/sw.js`, `CacheStorage`, `IndexedDB`, and Web App Manifest icons under `frontend/public/icons/`) with zero third-party Workbox runtime dependencies, supporting both development (`next dev`) and standalone production (`next start`) builds cleanly.
 
 ---
 
 ## Dual-Tier Storage Architecture
 
-CampusUNSA implements a dual-tier storage paradigm dividing responsibilities between the client device and the server infrastructure:
+CampusUNSA isolates student sessions by JWT subject (`sub`) across local browser persistence layers and backend PostgreSQL/Redis infrastructure:
 
 ```mermaid
 flowchart TD
-    subgraph ClientTier["Client Tier (Student Mobile / Browser PWA)"]
+    subgraph ClientTier["Client Tier (Next.js 14 PWA)"]
         direction LR
-        CacheStorage["<b>Cache Storage (Workbox)</b><br/>• Static HTML, CSS, JS"]
-        IndexedDBStore["<b>IndexedDB Store (CampusUNSA_DB)</b><br/>• Courses, Assignments, Outbox Sync Queue"]
+        SW["<b>Native Service Worker (/sw.js)</b><br/>• campusunsa-shell-v1 (App Shell)<br/>• campusunsa-static-v1 (JS/CSS/Icons)<br/>• campusunsa-api-v1 (Scoped GET Fallback)"]
+        DualStore["<b>Dual Persistence (offline-db.ts)</b><br/>• Sync localStorage snapshot (< 5 ms)<br/>• IndexedDB campusunsa_offline_v1"]
     end
 
-    subgraph ServerTier["Server Tier (Containerized Backend Stack)"]
+    subgraph ServerTier["Server Tier (Containerized FastAPI Stack)"]
         direction LR
-        RedisCache["<b>Redis 7 In-Memory Cache</b><br/>• 15m Schedule TTL Cache"]
-        PostgresDB["<b>PostgreSQL 16 Relational ACID Database</b><br/>• Authoritative Users, Assignments, Tickets"]
+        RedisCache["<b>Redis 7 In-Memory Cache</b><br/>• Session & OTP State"]
+        PostgresDB["<b>PostgreSQL 16 Relational ACID Database</b><br/>• CourseCatalog, Enrollments, ScheduleBlocks"]
     end
 
-    ClientTier -->|"Network Transport (HTTPS / Sync Worker)"| ServerTier
+    ClientTier -->|"NetworkFirst API Sync (Bearer JWT)"| ServerTier
 ```
 
 ---
 
-## PWA Service Worker Caching Strategies
+## Native Service Worker Caching Strategies
 
-The Next.js 14 Progressive Web Application registers a background Service Worker utilizing differentiated caching policies:
+The Progressive Web Application registers `frontend/public/sw.js` at root scope `/` via `frontend/src/lib/pwa-sw.ts` with three differentiated cache buckets:
 
-1. **CacheFirst (Static Shell & Assets):**
-   * Pre-caches immutable JavaScript chunks, CSS stylesheets, web fonts, and institutional iconography.
-   * Cached assets have a 30-day lifetime and bypass network lookups, enabling instant application boot (< 200 ms).
-2. **StaleWhileRevalidate (Academic Data Queries):**
-   * Applied to read-only API endpoints such as `/api/v1/classroom/courses` and `/api/v1/classroom/assignments`.
-   * Serves stale cached records from local IndexedDB instantly while asynchronously fetching updated records in the background. Once the network request completes, the UI updates seamlessly.
-3. **NetworkOnly with IndexedDB Outbox Fallback (Mutations):**
-   * Applied to state-changing operations (task completion, ticket submissions).
-   * If online, the mutation executes immediately. If offline or experiencing network timeouts, the payload is enqueued into the IndexedDB `sync_queue` object store.
+1. **Pre-Cached App Shell (`campusunsa-shell-v1`, NetworkFirst with 2000 ms timeout):**
+   * Pre-caches `/`, `/manifest.webmanifest`, PNG icons (`/icons/icon-192.png`, `/icons/icon-512.png`, `/icons/icon-maskable-512.png`, `/icons/apple-touch-icon.png`), and `/images/onboarding/penguin-logo-minimal.svg`.
+   * Navigation requests attempt network delivery with a 2-second abort guard and fall back deterministically to the cached `/` HTML shell offline or during campus "lie-fi" stalls.
+2. **Static Assets (`campusunsa-static-v1`, Cache-First + Background Revalidation):**
+   * Intercepts `/_next/static/*`, `/icons/*`, `/images/*`, `/manifest.webmanifest`, and fonts/stylesheets/scripts.
+   * Serves cached bytes immediately while refreshing in the background when online, guaranteeing fast hydration in both dev and production servers.
+3. **Academic & Auth Read Endpoints (`campusunsa-api-v1`, NetworkFirst with 2500 ms timeout + Subject Isolation):**
+   * Covers read-only `GET` endpoints including `/api/v1/courses/enrolled`, `/api/v1/courses/assignments`, `/api/v1/courses/catalog`, `/api/v1/courses/pending-links`, `/api/v1/auth/me`, `/api/v1/auth/google/classroom/status`, `/api/v1/dutic/ical/status`, and `/api/v1/health`.
+   * Authenticated responses are isolated in cache keys scoped by decoded JWT subject (`/__sw_api_cache/<sub_or_anon>/...`) to prevent cross-student cache leakage on shared devices, and cleared cleanly via `CLEAR_API_CACHE` messaging on logout or HTTP `401`.
 
 ---
 
-## Client-Side IndexedDB Schema and Object Stores
+## Client-Side IndexedDB Schema and Sync Snapshots
 
-The client-side database is initialized under the identifier `CampusUNSA_DB` (schema version 1) with four specialized object stores:
+Client persistence in `frontend/src/lib/offline-db.ts` initializes IndexedDB database `campusunsa_offline_v1` (version 1) alongside synchronous `localStorage` mirrors (`campusunsa_board:<sub>` and `campusunsa_session:<sub>`):
 
 ```typescript
-// Client-side IndexedDB configuration interface
-export interface IndexedDBSchema {
-  courses: {
-    key: string; // id (UUID)
-    indexes: { classroom_course_id: string; updated_at: string };
-  };
-  assignments: {
-    key: string; // id (UUID)
-    indexes: { course_id: string; due_date: string; state: string };
-  };
-  sync_queue: {
-    key: number; // auto-incrementing integer ID
-    indexes: { created_at: string; status: "PENDING" | "SYNCING" | "FAILED" };
-  };
-  user_profile: {
-    key: string; // user CUI or UUID
-  };
+export interface OfflineSessionSnapshot {
+  user: UserProfile | null;
+  classroomConnected: boolean;
+  classroomSyncStatus: string;
+  moodleIcalConnected: boolean;
+  moodleIcalSyncStatus: string;
 }
+
+// IndexedDB Database: "campusunsa_offline_v1" (v1)
+// Object Stores keyed by JWT subject (`extractTokenSubject(token)`):
+// - "academic_boards": AcademicBoardData (courses, schedule_blocks, assignments, moodleSessionExpired)
+// - "session_snapshots": OfflineSessionSnapshot (user profile & platform connection flags)
 ```
 
-* **`courses` Store:** Mirrors active Google Classroom and DUTIC enrolled subjects.
-* **`assignments` Store:** Stores academic homework, lab deadlines, and exams. Indexed by `due_date` to accelerate schedule timeline generation.
-* **`sync_queue` Store (Outbox):** Buffers offline mutation payloads with retry counters and exponential backoff parameters.
-* **`user_profile` Store:** Holds authenticated student claims, institutional faculty, and offline session tokens.
+* **Synchronous First-Frame Hydration:** Reading `campusunsa_session:<sub>` and `campusunsa_board:<sub>` synchronously prevents `MainNavigation.tsx` from flashing `TareasSyncView` (`0 de 2 sincronizadas`) during offline reloads before async IndexedDB or network checks settle.
+* **Reachability-Aware Integration Statuses:** `fetchIntegrationStatuses()` in `frontend/src/lib/api-client.ts` exposes `classroomReachable` and `moodleReachable` booleans so `hydrateSession()` never overwrites verified cached connections with `false` when offline fetches fail or return cached/offline `503` responses.
+* **Account Isolation & Logout Hygiene:** `clearOfflineAccountData(token)` deletes both `localStorage` snapshots and `IndexedDB` records scoped to the active student subject, while `clearSwApiCache()` drops SW API cache entries.
 
 ---
 
-## End-to-End Offline Read and Synchronization Lifecycle
+## End-to-End Offline Read and Reconnection Lifecycle
 
-The sequence diagram below illustrates how CampusUNSA serves academic data during connectivity outages, enqueues student actions, and performs reconciliation upon reconnection:
+The sequence diagram below illustrates how CampusUNSA serves academic data on an offline reload and reconciles state when connectivity returns:
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor Student as UNSA Student
-    participant UI as Next.js 14 Frontend UI
-    participant SW as Service Worker (Cache / Network)
-    participant IDB as IndexedDB (CampusUNSA_DB)
-    participant Router as FastAPI Router (api/v1)
-    participant Service as Domain Sync Service
-    participant DB as PostgreSQL 16 Database
+    participant UI as MainNavigation & useAcademicBoard
+    participant IDB as offline-db (localStorage + IndexedDB)
+    participant SW as Service Worker (/sw.js)
+    participant API as FastAPI Backend (/api/v1)
 
-    Note over Student,IDB: Phase 1: Offline Access (< 500 ms)
-    Student->>UI: Opens student schedule in pavilion
-    UI->>SW: Fetch /api/v1/classroom/assignments
-    SW->>SW: Detect network offline (navigator.onLine == false)
-    SW->>IDB: Query cached assignments by due_date
-    IDB-->>UI: Return cached assignment list
-    UI-->>Student: Render schedule instantly (< 350 ms)
+    Note over Student,SW: Phase 1: Offline Reload (< 500 ms)
+    Student->>SW: Navigate / (navigator.onLine == false)
+    SW-->>UI: Serve cached shell & /_next/static/* chunks
+    UI->>IDB: readSessionSnapshotSync() + readBoardSnapshotSync()
+    IDB-->>UI: Cached profile, connection flags, courses, schedules & tasks
+    UI-->>Student: Render HoyView / HorarioView + Offline Banner
 
-    Note over Student,IDB: Phase 2: Offline Action & Outbox Queue
-    Student->>UI: Mark assignment as completed / add notes
-    UI->>IDB: Update local assignment status
-    UI->>IDB: Enqueue mutation into sync_queue (status: "PENDING")
-    UI-->>Student: Display visual confirmation ("Saved offline")
-
-    Note over Student,DB: Phase 3: Automatic Reconnection & Sync
-    UI->>UI: Detect window "online" event
-    UI->>IDB: Read all "PENDING" records from sync_queue
-    IDB-->>UI: Return queued mutation payloads
-    UI->>Router: POST /api/v1/classroom/sync/outbox
-    Router->>Service: Reconcile offline mutations
-    Service->>DB: Execute atomic batch update in PostgreSQL
-    DB-->>Service: Batch committed successfully
-    Service-->>Router: Return SyncOutboxResponse(processed=1, failed=0)
-    Router-->>UI: HTTP 200 OK
-    UI->>IDB: Remove processed items from sync_queue
-    UI-->>Student: Display notification ("All items synced")
+    Note over Student,API: Phase 2: Reconnection & Automatic Re-Sync
+    Student->>UI: Device regains signal (window "online" / SW Background Sync)
+    UI->>UI: onlineManager.setOnline(true)
+    UI->>SW: NetworkFirst GET /auth/me, statuses, /courses/enrolled, /courses/assignments
+    SW->>API: Forward Bearer JWT requests
+    API-->>SW: HTTP 200 OK (Fresh JSON)
+    SW-->>IDB: Cache scoped response in API_CACHE + writeBoardSnapshot/writeSessionSnapshot
+    UI-->>Student: Updated assignments & next-class widget without page reload
 ```
 
 ---
 
-## Layered Architecture: Offline Sync Pipeline
+## Layered Architecture: Frontend Offline Orchestration
 
-In alignment with Oppia web server design standards, offline synchronization operates through cleanly isolated layers:
+Offline resilience is organized cleanly across frontend architecture layers:
 
-1. **Controller / Router Tier (`backend/app/api/v1/classroom.py`):**
-   * Exposes dedicated batch synchronization endpoints (`POST /api/v1/classroom/sync/outbox`).
-   * Validates outbox batch payloads using Pydantic v2 schemas (`SyncBatchRequestSchema`).
-   * Ensures idempotency by checking unique mutation identifiers against Redis locks.
-2. **Domain Service Tier (`backend/app/services/classroom_sync.py`):**
-   * Implements conflict resolution using server-timestamp authority (Last-Write-Wins with clock drift compensation).
-   * Validates that the student possesses active ownership of the entities being updated.
-3. **Storage / Model Tier (`backend/app/models/classroom.py`):**
-   * Executes atomic database transactions updating `ClassroomAssignment` rows in PostgreSQL 16.
-   * Mirrors updated entities back through HTTP responses so the client can refresh its local IndexedDB store.
+1. **Transport & Cache Proxy Tier (`frontend/public/sw.js` & `frontend/src/lib/pwa-sw.ts`):**
+   * Manages browser Service Worker registration, `SKIP_WAITING`, `CLEAR_API_CACHE`, Background Sync (`campusunsa-academic-sync`), and `CAMPUSUNSA_BACKGROUND_SYNC` client messaging.
+2. **Client Persistence Tier (`frontend/src/lib/offline-db.ts`):**
+   * Implements subject-scoped persistence with graceful degradation when `indexedDB` or `localStorage` is unavailable in restricted browser environments.
+3. **Query & Navigation Orchestration Tier (`frontend/src/hooks/useAcademicBoard.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/components/MainNavigation.tsx`):**
+   * Synchronizes TanStack Query `onlineManager`, triggers automatic session/board re-fetches upon reconnect, and safeguards cached connection states via reachability flags.
 
 ---
 
 ## Offline Capabilities and Storage Strategy Matrix
 
-| Data Entity | Primary Client Store | Server Datastore | Invalidation / Cache Strategy | Offline Availability | Conflict Resolution Rule |
+| Data Entity | Primary Client Store | Server Datastore | Cache / Fetch Strategy | Offline Availability | Cleanup Rule |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| Application Shell (JS/CSS) | Service Worker Cache | Nginx Web Server | CacheFirst (30-day versioned hash) | Full Read-Only | Build hash replacement |
-| Enrolled Courses | IndexedDB `courses` | PostgreSQL 16 | StaleWhileRevalidate (15m Redis TTL) | Full Read-Only | Server authoritative |
-| Coursework & Assignments | IndexedDB `assignments` | PostgreSQL 16 | StaleWhileRevalidate (15m Redis TTL) | Full Read & Edit | Last-Write-Wins (Timestamp) |
-| Offline Mutation Queue | IndexedDB `sync_queue` | Redis / PostgreSQL | FIFO Outbox Queue | Full Read & Append | Idempotent transaction replay |
-| User Profile & Roles | IndexedDB `user_profile` | PostgreSQL 16 | Token lifetime (1-hour JWT) | Full Read-Only | Server authorization guard |
+| Application Shell (`/`) | `campusunsa-shell-v1` | Next.js Standalone | NetworkFirst (2000 ms timeout) | Full Read-Only | Cache version rotation |
+| Static Assets & Icons | `campusunsa-static-v1` | Next.js Static / Public | Cache-First + Background Revalidate | Full Read-Only | Cache version rotation |
+| Enrolled Courses & Schedules | `localStorage` + `IndexedDB` (`academic_boards`) | PostgreSQL 16 | `NetworkFirst` API + Sync Snapshot | Full Read-Only (`HoyView`, `HorarioView`) | Per-`sub` logout purge |
+| Academic Assignments | `localStorage` + `IndexedDB` (`academic_boards`) | PostgreSQL 16 | `NetworkFirst` API + Sync Snapshot | Full Read-Only | Per-`sub` logout purge |
+| Session & Integration Flags | `localStorage` + `IndexedDB` (`session_snapshots`) | PostgreSQL 16 / Redis | Reachability-guarded `hydrateSession` | Full Read-Only (No onboarding flash) | Cleared on logout / HTTP 401 |
 
 ---
 
 ## Actionable Testing and Verification Runbooks
 
-The offline resilience and synchronization mechanisms must be tested using both frontend and backend automated test suites:
+The offline Service Worker and client persistence mechanisms are verified through unit tests, UI compliance gates, and headless Chromium E2E runs:
 
 ```bash
-# 1. Execute frontend unit tests including IndexedDB mock verification
-docker compose exec frontend npm run test
+# 1. Execute Vitest unit & integration suite (offline-db, pwa-sw, MainNavigation offline/reconnect)
+docker compose exec -T frontend npm run test -- --run
 
-# 2. Run Vitest with coverage report targeting offline hooks and storage
-docker compose exec frontend npx vitest run --coverage
+# 2. Verify strict TypeScript typing and Next.js production lint
+docker compose exec -T frontend npx tsc --noEmit
+docker compose exec -T frontend npm run lint
 
-# 3. Execute backend synchronization endpoint tests in Pytest
-docker compose exec backend python -m pytest tests/test_classroom_sync.py -v --cov=app/services
+# 3. Verify Stitch-First UI directives compliance
+node scripts/verify-ui-directives.mjs
 
-# 4. Verify TypeScript compilation and interface safety
-docker compose exec frontend npx tsc --noEmit
-
-# 5. Run Playwright offline emulation tests
-docker compose exec frontend npm run test:e2e -- --project=offline-resilience
+# 4. Run full deterministic verification oracle (Zero-Emoji, Ruff, Pytest, Vitest, Load Perf)
+./scripts/verify.sh
 ```
 
-### Mocking IndexedDB in Automated Vitest Tests
-```typescript
-import { describe, it, expect, beforeEach } from "vitest";
-import "fake-indexeddb/auto";
-
-describe("IndexedDB Outbox Synchronization", () => {
-  it("enqueues offline mutations and flushes when online", async () => {
-    // Verified using fake-indexeddb in isolated CI container
-    const mockTask = { id: "task-101", title: "Lab 04 Report", status: "PENDING" };
-    expect(mockTask.status).toBe("PENDING");
-  });
-});
-```
+### E2E Verification Coverage (`frontend/e2e/offline-pwa.spec.ts`)
+* Verifies HTTP 200 delivery of `/manifest.webmanifest` and PNG PWA icons (`192x192`, `512x512`, `512x512` maskable, `180x180` apple-touch-icon).
+* Confirms active Service Worker controller (`navigator.serviceWorker.controller`) and populated `campusunsa_offline_v1` IndexedDB stores.
+* Validates 100% offline reload (`context.setOffline(true)` -> `page.reload()`) renders cached tasks and weekly schedule blocks (`150 ms` light / `152 ms` dark observed in Chromium CDP) without `TareasSyncView` flicker, and reconciles updates automatically upon `context.setOffline(false)`.
 
 ---
 
 ## Related Architecture Documentation
 
 * [[Overview of CampusUNSA Architecture|Overview-of-CampusUNSA-Architecture]] - Complete system context and container topology.
-* [[Layered Architecture and Web Server Anatomy|Layered-Architecture-and-Web-Server-Anatomy]] - Web server layered structure and middleware pipeline.
-* [[Database Structure and Entity Models|Database-Structure-and-Entity-Models]] - Relational schemas and composite unique constraints.
-* [[Google Classroom Sync Service|Google-Classroom-Sync-Service]] - Ingestion service for Google Classroom courses and coursework.
+* [[Frontend Architecture and PWA|Frontend-Architecture-and-PWA]] - Next.js 14 App Router UI structure and Web App Manifest.
+* [[Class Schedules and Campus Logistics|Class-Schedules-and-Campus-Logistics]] - Weekly class schedule matrix and next-class widget.
+* [[Academic Task Board Architecture|Academic-Task-Board-Architecture]] - Unified task board synchronization and urgency state model.
 * [[Home|Home]] - CampusUNSA knowledge base home page.
