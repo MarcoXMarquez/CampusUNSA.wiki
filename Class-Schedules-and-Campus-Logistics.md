@@ -84,16 +84,17 @@ def get_enrolled_course_schedule(
     )
 ```
 
-### Service Layer: Client Countdown & Timezone Evaluation
+### Service Layer: ScheduleCalculator & Timezone Evaluation
 
-`HorarioView.tsx` evaluates all blocks matching the student's `theory_group` and `lab_group` (`A-F`) using `Intl.DateTimeFormat(..., { timeZone: "America/Lima" })`:
-* **`IN_PROGRESS`:** `"En curso · termina en ..."` when `now` falls between `start_time` and `end_time`.
-* **`UPCOMING_TODAY` / `UPCOMING_NEXT`:** `"Siguiente · en ..."` within the same day, or `"Siguiente · <Dia> HH:MM"` when rolling over to the next academic day (`day_of_week` 1..7).
-* **Empty Timetable Guidance:** Prompts the student to tap `"Editar horario"` when no blocks exist for their group yet.
+Both backend (`backend/app/services/schedule_calculator.py`) and frontend (`frontend/src/lib/schedule-calculator.ts`) implement pure `ScheduleCalculator` logic anchored to `America/Lima` (UTC-5) across matching `theory_group` and `lab_group` (`A-F`) blocks:
+* **`IN_PROGRESS`:** Selects active sessions (`start_time <= now < end_time`), breaking overlapping conflicts deterministically by earliest `end_time`, and transitions immediately at consecutive boundaries (e.g., `10:20` end to `10:20` start).
+* **`UPCOMING_TODAY`:** Displays remaining countdown minutes (`"Próxima clase en X min"` in `HoyView.tsx` and `"Siguiente · en X min"` in `HorarioView.tsx`) alongside `room` and optional `pavilion`.
+* **`NEXT_DAY`:** Rolls forward after the final class of the day (`isTomorrow` -> `"Mañana HH:MM"`, or cross-weekend `"Lun HH:MM"`).
+* **Dashboard & Weekly Surfaces:** `HoyView.tsx` renders a compact tappable widget below the provider segmented filter (hidden when no blocks exist) that jumps directly to `HorarioView.tsx`, where students can switch between the default `Por curso` Stitch layout and the `Semana` day-by-day matrix.
 
 ### Storage Layer: Shared Group CourseScheduleBlock Schema
 
-Defined in `backend/app/models/classroom.py` (Alembic revision `b2c3d4e5f6a7`), schedule blocks are shared collaboratively among all students enrolled in the same `(course_code, term, component_type, group_code)`:
+Defined in `backend/app/models/classroom.py` (Alembic revisions `b2c3d4e5f6a7` and `c4d5e6f7a8b9`), schedule blocks are shared collaboratively among all students enrolled in the same `(course_code, term, component_type, group_code)`:
 
 ```python
 class CourseScheduleBlock(Base):
@@ -101,13 +102,14 @@ class CourseScheduleBlock(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     course_code: Mapped[str] = mapped_column(ForeignKey("course_catalog.code", ondelete="CASCADE"), nullable=False)
-    term: Mapped[str] = mapped_column(String(16), default="2026B", nullable=False)
+    term: Mapped[str] = mapped_column(String(20), default="2026B", nullable=False)
     component_type: Mapped[str] = mapped_column(String(20), nullable=False)  # TEORIA | LABORATORIO
-    group_code: Mapped[str] = mapped_column(String(4), nullable=False)       # A..F
+    group_code: Mapped[str] = mapped_column(String(5), nullable=False)       # A..F
     day_of_week: Mapped[int] = mapped_column(Integer, nullable=False)        # 1=Mon .. 7=Sun
     start_time: Mapped[str] = mapped_column(String(5), nullable=False)       # HH:MM
     end_time: Mapped[str] = mapped_column(String(5), nullable=False)         # HH:MM
-    room: Mapped[str] = mapped_column(String(80), nullable=False)
+    room: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    pavilion: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
 ```
 
 ---
@@ -116,15 +118,17 @@ class CourseScheduleBlock(Base):
 
 ### Campus Logistics & Schedule Visual Spec
 
-* **Stitch Palette (`8f97c6827b2340879e45669f1eaa5cbb`):** Pure `#000000` canvas background, `#1b080b` hero surface with `#3e1117` crimson hairline border, `#f26c6d` status accents, monospace aligned session rows (`Lun 08:40-10:20 · Aula 204`), and submission counters (`X/Y entregas · Z pendiente(s)` in `#f87171` when pending `Z > 0`).
+* **Stitch Palette (`8f97c6827b2340879e45669f1eaa5cbb`):** Pure `#000000` canvas background, `#1b080b` hero surface with `#3e1117` crimson hairline border, `#f26c6d` status accents, discrete `Por curso | Semana` toggle, monospace aligned session rows (`Lun 08:40–10:20 · Aula 204 · Pabellón Matilde Pérez`), and submission counters (`X/Y entregas · Z pendiente(s)` in `#f87171` when pending `Z > 0`).
 * **`PENDING_LINK` Management:** Unmatched external Classroom/Moodle spaces render in a compact section below `MIS CURSOS`, letting students pick the catalog course, component, and group via `POST /api/v1/courses/sources/{source_id}/link`.
 
 | Method | Endpoint | Auth Level | Purpose | Persistence Scope |
 |---|---|---|---|---|
 | `GET` | `/api/v1/courses/enrolled` | Bearer | Returns enrolled courses with batch-loaded `schedule_blocks` | PostgreSQL shared by section |
 | `GET` | `/api/v1/courses/enrolled/{course_code}/schedule` | Bearer | Previews blocks for candidate `theory_group` / `lab_group` (`A-F`) | Read-only query |
-| `PUT` | `/api/v1/courses/enrolled/{course_code}/schedule` | Bearer | Saves student `A-F` groups and dirty-checked shared weekly blocks | Atomic transaction |
+| `PUT` | `/api/v1/courses/enrolled/{course_code}/schedule` | Bearer | Saves student `A-F` groups and dirty-checked shared weekly blocks (`room` & `pavilion`) | Atomic transaction |
 | `PATCH` | `/api/v1/courses/enrolled/{course_code}/groups` | Bearer | Updates personal `theory_group` / `lab_group` (`A-F`) | Per-student enrollment |
+| `GET` | `/api/v1/courses/schedule/next-class` | Bearer | Computes active or upcoming `NextClassResponse` in `America/Lima` | Computed / stateless |
+| `GET` | `/api/v1/courses/schedule/weekly` | Bearer | Returns sorted 7-day `WeeklyScheduleResponse` matrix + countdown | Computed / stateless |
 
 ---
 
@@ -141,11 +145,11 @@ class CourseScheduleBlock(Base):
 The scheduling domain engine and API routes are covered by comprehensive Pytest suites:
 
 ```bash
-# Execute backend schedule test suite (test_course_schedule.py)
-docker compose exec backend python -m pytest tests/test_course_schedule.py -v
+# Execute backend schedule & calculator suites
+docker compose exec backend python -m pytest tests/test_course_schedule.py tests/test_schedule_calculator.py -v
 
-# Execute unified frontend HorarioView tests (Vitest)
-docker compose exec frontend npm run test -- HorarioView
+# Execute frontend schedule calculator, HoyView, and HorarioView tests (Vitest)
+docker compose exec frontend npx vitest run src/lib/__tests__/schedule-calculator.test.ts src/components/HoyView.test.tsx src/components/HorarioView.test.tsx
 ```
 
 ### Verified Scenarios in Test Suite
@@ -153,7 +157,8 @@ docker compose exec frontend npm run test -- HorarioView
 1. `test_enrolled_courses_include_empty_schedule_blocks_by_default`: Confirms default empty schedule list before blocks are configured.
 2. `test_put_course_schedule_persists_multiple_sessions_updates_and_deletes`: Verifies multi-session (`Lun`/`Mie`) persistence, updates, and clean removal via `PUT /api/v1/courses/enrolled/{course_code}/schedule`.
 3. `test_schedule_blocks_are_shared_across_students_in_same_group`: Proves collaborative visibility between classmates in the same `(course_code, component_type, group_code)` while isolating other sections.
-4. `HorarioView.test.tsx`: Verifies the 6 mandatory states (`loading`, `empty`, `offline`, `expired`, `syncError`, long-content clamp), `America/Lima` hero countdown, and schedule/pending-link modals.
+4. `test_schedule_calculator.py`: Validates `ScheduleCalculator` across empty blocks, `UPCOMING_TODAY`, midday UTC-to-Lima consecutive transitions, overlapping tie-breaking, `NEXT_DAY` (`is_tomorrow`), weekend wraps, optional `pavilion` persistence, and `/schedule/next-class` + `/schedule/weekly`.
+5. `HorarioView.test.tsx`, `HoyView.test.tsx`, & `schedule-calculator.test.ts`: Verifies the 6 mandatory UI states, compact dashboard countdown widget, `Por curso | Semana` toggle, `pavilion` persistence, and 24-hour boundary cases.
 
 ---
 
