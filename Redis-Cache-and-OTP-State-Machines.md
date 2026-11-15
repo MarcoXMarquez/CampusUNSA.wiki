@@ -20,7 +20,9 @@ Unlike relational storage in PostgreSQL, Redis manages volatile operational stat
 * **Target Functional Domain:** In-Memory Caching, Security Tokens & State Machines
 * **Primary Source Files:**
   * Client Provider: `backend/app/core/redis.py`
-  * Capacity & Rate Limiting: `backend/app/core/request_capacity.py`
+  * Omnichannel OTP Service: `backend/app/services/messaging/otp_service.py`
+  * Gateway Adapters: `backend/app/services/messaging/gateway.py`
+  * OTP Schemas & Endpoints: `backend/app/schemas/otp.py`, `backend/app/api/v1/auth.py`
   * System Configuration: `backend/app/core/config.py`
   * Authentication Integration: `backend/app/core/security.py`
 * **Related Specifications:** [[Auth and Institutional SSO|Auth-and-Institutional-SSO]], [[WhatsApp Gateway and Evolution API|WhatsApp-Gateway-and-Evolution-API]], [[Overview of CampusUNSA Architecture|Overview-of-CampusUNSA-Architecture]]
@@ -38,7 +40,7 @@ The Redis integration architecture spans three distinct functional tiers:
 flowchart TD
     subgraph Tier1["1. Controller Layer (FastAPI APIRouters & Dependencies)"]
         direction TB
-        T1["• FastAPI dependency injection via get_redis()<br/>• Rate limiting capacity interceptors guarding high-cost endpoints<br/>• OTP request and verification endpoints under /api/v1/auth/phone"]
+        T1["• FastAPI dependency injection via get_redis()<br/>• Omnichannel OTP endpoints: POST /api/v1/auth/otp/generate, POST /api/v1/auth/otp/verify<br/>• Status & unlink endpoints: GET /api/v1/auth/otp/status, DELETE /api/v1/auth/otp/link/{channel}"]
     end
 
     subgraph Tier2["2. Domain Service Layer (State Machines & Cryptographic Security)"]
@@ -141,9 +143,10 @@ To prevent namespace collisions across microservices sharing the Redis instance,
 
 | Key Pattern | Redis Data Type | TTL (Seconds) | Purpose & Invariant |
 | :--- | :--- | :--- | :--- |
-| `otp:phone:{phone_number}` | `string` | `300` | Stores 6-digit verification code. Deleted immediately upon consumption. |
-| `otp:attempts:{phone_number}` | `string` (int) | `300` | Rate limiter tracking failed verification attempts (max 5 before lockout). |
-| `msg_dedup:{message_id}` | `string` | `3600` | Deduplication lock for inbound WhatsApp webhook messages. |
+| `otp:user:{user_id}:{channel}` | `string` (JSON) | `300` | Stores HMAC-SHA256 digest (`code_hash`) and `attempts` counter (max 3). Deleted upon consumption or regeneration. |
+| `otp:lookup:{channel}:{hash}` | `string` | `300` | Reverse index mapping hashed inbound OTP codes (`whatsapp` / `telegram`) back to `user_id` without scanning keys. |
+| `otp:rate:{user_id}` | `string` (int) | `600` | Per-user OTP generation sliding counter (max 5 requests per 10-minute window; HTTP 429 on excess). |
+| `msg_dedup:{message_id}` | `string` | `3600` | Deduplication lock for inbound webhook messages. |
 | `ratelimit:{ip_or_user}:{bucket}` | `string` (int) | Window + 5 | Request counter for endpoint capacity management. |
 | `classroom:sync:{user_id}` | `string` | `1800` | Synchronization status lock preventing concurrent Google Classroom jobs. |
 
@@ -154,11 +157,8 @@ To prevent namespace collisions across microservices sharing the Redis instance,
 The Redis cache subsystem is validated using both containerized integration tests and in-memory test mocks (`fakeredis`):
 
 ```bash
-# Execute security and capacity tests
-docker compose exec backend python -m pytest tests/test_security.py tests/test_request_capacity.py -v
-
-# Run verification with code coverage
-docker compose exec backend python -m pytest tests/test_request_capacity.py -v --cov=app/core/request_capacity --cov=app/core/redis
+# Execute omnichannel OTP lifecycle tests (WhatsApp + Telegram)
+docker compose exec -T backend python -m pytest tests/test_messaging_otp.py -v --cov=app.services.messaging --cov-report=term-missing
 ```
 
 ### Pytest Verification of OTP Expiration
