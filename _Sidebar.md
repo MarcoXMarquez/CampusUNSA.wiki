@@ -14,11 +14,6 @@
 
 **Codebase Architecture**
   * [[Overview of CampusUNSA Architecture|Overview-of-CampusUNSA-Architecture]]
-  * [[Layered Architecture and Web Server Anatomy|Layered-Architecture-and-Web-Server-Anatomy]]
-  * [[Database Structure and Entity Models|Database-Structure-and-Entity-Models]]
-  * [[Offline Resilience and IndexedDB|Offline-Resilience-and-IndexedDB]]
-  * [[Frontend Architecture and PWA|Frontend-Architecture-and-PWA]]
-  * [[User Story 115 Feature|User-Story-115-Feature]]
 
 **Security & Identity**
   * [[Auth and Institutional SSO|Auth-and-Institutional-SSO]]
