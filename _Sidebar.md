@@ -19,6 +19,7 @@
   * [[Auth and Institutional SSO|Auth-and-Institutional-SSO]]
 
 **Academic Hub & Synchronization**
+  * [[Mobile Task Detail and Assignment Links|Mobile-Task-Detail-and-Assignment-Links]]
   * [[Google Classroom Sync Service|Google-Classroom-Sync-Service]]
 
 **Student Guidance & Support**
