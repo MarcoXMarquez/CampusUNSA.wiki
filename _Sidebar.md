@@ -20,6 +20,7 @@
 
 **Academic Hub & Synchronization**
   * [[Google Classroom Sync Service|Google-Classroom-Sync-Service]]
+  * [[iOS PWA Design and Task Board|IOS-PWA-Design-and-Task-Board]]
 
 **Student Guidance & Support**
   * [[Secretarial Helpdesk and Ticketing|Secretarial-Helpdesk-and-Ticketing]]
