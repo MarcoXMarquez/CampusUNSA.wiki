@@ -1,210 +1,145 @@
 # WhatsApp Gateway and Evolution API Inbound Ingestion
 
+The US-09 implementation is tracked in [PR #127](https://github.com/MarcoXMarquez/CampusUNSA/pull/127)
+on branch `feature/09-whatsapp-webhook-ingestion`.
+
 ## Table of Contents
-* [Overview & Architectural Context](#overview--architectural-context)
-* [Anatomy of the Service (Layered Architecture)](#anatomy-of-the-service-layered-architecture)
-* [Request & Data Lifecycle](#request--data-lifecycle)
-* [Schemas & Models Reference](#schemas--models-reference)
-* [Evolution API Integration & Outbound Dispatch](#evolution-api-integration--outbound-dispatch)
-* [Testing & Quality Verification](#testing--quality-verification)
-* [Troubleshooting & Operational Runbook](#troubleshooting--operational-runbook)
 
----
+- [Overview and architectural context](#overview-and-architectural-context)
+- [Layered anatomy](#layered-anatomy)
+- [Request and data lifecycle](#request-and-data-lifecycle)
+- [Schemas and storage contracts](#schemas-and-storage-contracts)
+- [Gateway configuration and outbound dispatch](#gateway-configuration-and-outbound-dispatch)
+- [Testing and verification](#testing-and-verification)
+- [Troubleshooting](#troubleshooting)
 
-## Overview & Architectural Context
+## Overview and architectural context
 
-The WhatsApp Gateway subsystem provides an automated, omnichannel conversational bridge between the student community of Universidad Nacional de San Agustin de Arequipa (UNSA) and the CampusUNSA academic core. Implemented in fulfillment of **REQ-13** and **US-09**, this infrastructure enables students to interact with CampusUNSA services directly from mobile devices without requiring continuous browser access.
+US-09 implements REQ-13 by accepting Evolution API WhatsApp events at
+`POST /api/v1/webhooks/whatsapp`. FastAPI validates the shared inbound API key,
+normalizes the event, and writes it to Redis before acknowledging receipt.
+Redis admission uses asynchronous I/O, preserving the HTTP response budget without
+performing task extraction or student database lookups inside the request.
 
-The gateway couples a self-hosted **Evolution API v2** container (running a Node.js Baileys WhatsApp protocol engine) with the core **FastAPI** backend over internal Docker networking. Inbound student messages, button clicks, and media attachments are delivered as asynchronous HTTP POST webhooks, ingested with sub-second acknowledgment, and dispatched to intent parsing pipelines or escalation queues.
+The next processing stage can consume the pending list and combine the existing
+NLP parser and academic task services. Creation and WhatsApp confirmation belong
+to US-11. Institutional identity and the existing 300-second OTP pairing remain
+in their own services. See [[NLP Task Parser and LLM Pipelines|NLP-Task-Parser-and-LLM-Pipelines]]
+and [[Redis Cache and OTP State Machines|Redis-Cache-and-OTP-State-Machines]].
 
-* **Target Functional Domain:** Omnichannel Messaging & Gateway Ingestion
-* **Primary Source Files:**
-  * Webhook Controller: `backend/app/api/v1/webhooks/whatsapp.py` (or routing gateway)
-  * Messaging Service: `backend/app/services/whatsapp.py`
-  * Gateway Configuration: `backend/app/core/config.py`
-* **Related Specifications:** [[Overview of CampusUNSA Architecture|Overview-of-CampusUNSA-Architecture]], [[NLP Task Parser and LLM Pipelines|NLP-Task-Parser-and-LLM-Pipelines]], [[Redis Cache and OTP State Machines|Redis-Cache-and-OTP-State-Machines]]
+## Layered anatomy
 
-> [!IMPORTANT]
-> Webhook endpoints must process incoming WhatsApp message events strictly asynchronously. Slow upstream operations (such as multi-second LLM calls or database locks) must never block the webhook response, as Evolution API socket workers will time out and drop incoming socket frames if HTTP acknowledgment exceeds 2,000 milliseconds.
+| Layer | Path | Responsibility |
+| --- | --- | --- |
+| Controller | backend/app/api/v1/webhooks.py | Authenticate before reading the body, enforce the body limit, validate messages, and select admission or quarantine. |
+| Schemas | backend/app/schemas/webhook.py | Pydantic v2 event, message key, queue record, dead-letter and acknowledgment contracts. |
+| Producer | backend/app/services/messaging/webhook_queue.py | Asynchronous Redis list producer and atomic duplicate suppression. |
+| Connection lifecycle | backend/app/main.py | App-scoped Redis pool with bounded connection and socket timeouts, closed on shutdown. |
+| Storage | Redis 7 lists and expiring string keys | Pending deliveries, dead letters and 24-hour deduplication markers. |
+| Outbound adapter | backend/app/services/messaging/gateway.py | Existing EvolutionWhatsAppGateway and TelegramBotGateway ports. |
 
----
+The new pool preserves the existing application startup and shutdown handlers,
+including worker readiness hooks used by the continuous load harness.
 
-## Anatomy of the Service (Layered Architecture)
-
-The WhatsApp Gateway strictly segregates responsibilities across three isolated tiers:
-
-```mermaid
-flowchart TD
-    subgraph Tier1["1. Controller Layer (FastAPI APIRouter / Webhook Ingress)"]
-        direction TB
-        T1["• Endpoint: POST /api/v1/webhooks/whatsapp<br/>• Validates Evolution API secret tokens (apikey header)<br/>• Filters events (messages.upsert, connection.update)<br/>• Returns immediate HTTP 200 OK ACK to preserve gateway worker throughput"]
-    end
-
-    subgraph Tier2["2. Domain Service Layer (Pure Business Logic & Orchestration)"]
-        direction TB
-        T2["• Deduplication & idempotency enforcement via Redis message ID keys<br/>• OTP phone pairing state machine (300-second TTL lifecycle)<br/>• Intent triage: Task parsing delegation vs Secretarial ticket creation<br/>• Outbound response formatting and dispatch to Evolution API REST client"]
-    end
-
-    subgraph Tier3["3. Storage Layer (PostgreSQL 16 & Redis 7 Ephemeral Store)"]
-        direction TB
-        T3["• Redis 7: Idempotency keys (SETNX), OTP verification tokens (TTL: 300s)<br/>• PostgreSQL 16: User phone binding (users.phone_number, users.is_active)<br/>• Ticket models: Escalations stored in tickets table"]
-    end
-
-    Tier1 --> Tier2
-    Tier2 --> Tier3
-```
-
-### 1. Controller Layer (Webhook Ingress)
-The controller is mounted under the API v1 router. It inspects headers for the shared secret `AUTHENTICATION_API_KEY`, decodes the Evolution API JSON event payload, and drops unhandled event types (such as status receipts) before dispatching message payloads to background worker tasks.
-
-### 2. Domain Service Layer
-The messaging service validates whether the incoming sender phone number is paired with a verified student account. If unverified, the service triggers the OTP registration state machine. If verified, message text is forwarded to the [[NLP Task Parser and LLM Pipelines|NLP-Task-Parser-and-LLM-Pipelines]] for deadline extraction or to the [[Secretarial Helpdesk and Ticketing|Secretarial-Helpdesk-and-Ticketing]] service for human assistance.
-
-### 3. Storage Layer
-Persistence operations are partitioned between PostgreSQL 16 (for permanent student identity and academic records) and Redis 7 (for rate limiting, event deduplication, and ephemeral OTP state).
-
----
-
-## Request & Data Lifecycle
-
-The following sequence diagram models the end-to-end lifecycle when a student sends a WhatsApp message to the official CampusUNSA WhatsApp number:
+## Request and data lifecycle
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    actor Student as Student (WhatsApp)
-    participant Evo as Evolution API (Port 8080)
-    participant Router as FastAPI Webhook Controller
-    participant Service as WhatsApp Messaging Service
-    participant Redis as Redis 7 Cache
-    participant DB as PostgreSQL 16
-    participant NLP as Task NLP Service
-
-    Student->>Evo: Sends message ("recordar informe SO manana 18:00")
-    Evo->>Router: HTTP POST /api/v1/webhooks/whatsapp (Payload JSON)
-    Note over Router: Verify apikey header & event type
-    Router-->>Evo: HTTP 200 OK (Instant ACK)
-    
-    Router->>Service: Dispatch background event processing
-    Service->>Redis: SETNX msg_dedup:{message_id} (TTL: 3600s)
-    alt Duplicate Message ID
-        Redis-->>Service: Key already exists (0)
-        Service->>Service: Drop redundant event
-    else Unique Message ID
-        Redis-->>Service: Key created (1)
-        Service->>DB: Query User by phone_number
-        alt Phone Not Verified
-            Service->>Redis: Query OTP state machine
-            Service->>Evo: POST /message/sendText (Pairing instructions)
-        else Verified Student
-            Service->>NLP: Parse task from natural language text
-            NLP-->>Service: Extracted TaskDraft (Title, Course, Due Date)
-            Service->>DB: Persist Task / Assignment
-            Service->>Evo: POST /message/sendText (Confirmation dispatch)
-            Evo->>Student: WhatsApp Message: Task scheduled successfully
+    participant Evolution as Evolution API
+    participant API as FastAPI webhook
+    participant Producer as Async producer
+    participant Redis as Redis 7
+    participant Worker as Future processing worker
+    Evolution->>API: POST message with apikey header
+    alt Invalid or missing authentication
+        API-->>Evolution: HTTP 401
+    else Authenticated delivery
+        API->>API: Validate and remove authentication metadata
+        alt Malformed payload
+            API->>Redis: LPUSH dead-letter record
+        else New inbound message
+            API->>Producer: Normalize event and message identity
+            Producer->>Redis: Atomic deduplication and LPUSH
+            Redis-->>Producer: Queued or duplicate
+        end
+        alt Redis admission failed or timed out
+            API-->>Evolution: HTTP 503, retry delivery
+        else Stored or safely ignored
+            API-->>Evolution: HTTP 200 acknowledgment
         end
     end
+    Worker->>Redis: BRPOP pending list when implemented in US-11
 ```
 
----
+## Schemas and storage contracts
 
-## Schemas & Models Reference
+| Contract | Fields and behavior |
+| --- | --- |
+| EvolutionMessageEvent | Normalized messages.upsert event, instance and data. |
+| WhatsAppMessageKey | Nonempty id and remoteJid, strict boolean fromMe. |
+| WhatsAppMessageData | Message key, nonempty JSON message object, and provider metadata. |
+| QueuedWhatsAppEvent | Version 1, UTC receipt timestamp, normalized payload. |
+| DeadLetterWebhook | Version 1, receipt timestamp, reason, sanitized JSON or a body digest. |
+| WebhookAcknowledgment | queued, duplicate, ignored or dead_lettered. |
 
-### Webhook Event & Dispatch Schemas
+The processing list is `webhook:whatsapp:pending`; quarantine uses
+`webhook:whatsapp:dead-letter`. Consumers use BRPOP for FIFO ordering.
+Deduplication uses `webhook:event:<digest>` with an 86,400-second expiry.
+The digest includes the instance, remote JID and provider message ID.
+The Lua producer pushes the record before setting the marker, so an invalid
+queue type does not suppress a subsequent retry. Concurrent deliveries execute
+atomically in Redis.
 
-| Model Name | Tier / Role | Attributes & Types | Description |
-| :--- | :--- | :--- | :--- |
-| `EvolutionWebhookPayload` | Controller Inbound | `event: str, instance: str, data: dict` | Generic wrapper emitted by Evolution API for socket events |
-| `WhatsAppMessageData` | Service Domain | `key: MessageKey, message: dict, pushName: str` | Unpacked message object containing remoteJid and message text |
-| `MessageKey` | Service Domain | `remoteJid: str, fromMe: bool, id: str` | Unique message identifier and WhatsApp remote JID |
-| `SendTextRequest` | Outbound Client | `number: str, text: str, delay: int` | Payload dispatched to Evolution API `/message/sendText` |
-| `PhoneBindingState` | Storage / Redis | `phone: str, student_cui: str, verified: bool` | Ephemeral state tracking student phone verification in Redis |
+Authentication fields are removed before storage. Invalid JSON is represented
+by a SHA-256 digest because its credential fields cannot be safely redacted.
+Neither queue is automatically trimmed or expired. Deployment operators must
+control access and define retention for quarantined messages.
+Outgoing bot echoes and unrelated events receive an ignored acknowledgment.
 
----
+## Gateway configuration and outbound dispatch
 
-## Evolution API Integration & Outbound Dispatch
+Set `EVOLUTION_WEBHOOK_API_KEY` on the backend and configure the same value in
+the per-instance webhook `apikey` header. `EVOLUTION_INSTANCE_NAME` defaults
+to campusunsa. Use the webhook URL
+`http://backend:8000/api/v1/webhooks/whatsapp` inside Compose, subscribe to
+MESSAGES_UPSERT, disable byEvents, and leave base64 disabled.
 
-Outbound communication uses an asynchronous HTTP client configured with strict timeouts and error boundaries:
+The inbound credential is independent of the Evolution management API key.
+An unconfigured inbound secret disables ingestion with HTTP 503.
+The HTTP request body never supplies authentication.
 
-```python
-import httpx
-from app.core.config import settings
+Outbound messaging continues through EvolutionWhatsAppGateway.send_text. It
+uses the configured gateway base URL and instance, the management apikey, and a
+10-second HTTP timeout. Its payload contains number and text. Webhook ingestion
+does not dispatch outbound messages or run the 300-second phone pairing flow.
 
-async def send_whatsapp_message(phone_number: str, text: str) -> bool:
-    """
-    Dispatches an outbound text message to the Evolution API container.
-    Guarantees no emojis and enforces strict timeout parameters.
-    """
-    clean_number = phone_number.replace("+", "").strip()
-    payload = {
-        "number": clean_number,
-        "text": text,
-    }
-    headers = {
-        "apikey": settings.SECRET_KEY,
-        "Content-Type": "application/json",
-    }
-    target_url = f"http://{settings.EVOLUTION_HOST}:8080/message/sendText/campusunsa"
-
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        try:
-            response = await client.post(target_url, json=payload, headers=headers)
-            response.raise_for_status()
-            return response.status_code in (200, 201)
-        except httpx.HTTPError:
-            # Operational failure logged without leaking credentials or student data
-            return False
-```
-
----
-
-## Testing & Quality Verification
-
-To verify the WhatsApp gateway components, execute the test suite in the containerized backend environment:
+## Testing and verification
 
 ```bash
-# Run isolated messaging and webhook test suite
-docker compose exec backend python -m pytest tests/test_security.py -v --cov=app
-
-# Run complete backend suite with coverage analysis
-docker compose exec backend python -m pytest tests/ -v --cov=app --cov-report=term-missing
+docker compose exec backend python -m pytest tests/test_whatsapp_webhook.py -v
+docker compose exec backend python -m pytest tests/test_whatsapp_webhook_redis.py -v
+docker compose exec backend ruff check app tests
+./scripts/verify.sh
 ```
 
-### Mocking Inbound Webhooks
-In unit tests, use FastAPI `TestClient` to simulate Evolution API webhook deliveries:
+The mock-load test sends 50 concurrent authenticated requests and asserts every
+acknowledgment completes under 200ms. The real Redis test checks 40 concurrent
+copies, one stored record, the 24-hour TTL, and recovery after a wrong queue type.
+Set WHATSAPP_WEBHOOK_TEST_REDIS_URL to a disposable Redis database. CI provides
+Redis 7 for this test and preserves the existing backend coverage threshold.
 
-```python
-def test_webhook_ingests_valid_message(client, test_db):
-    payload = {
-        "event": "messages.upsert",
-        "instance": "campusunsa",
-        "data": {
-            "key": {
-                "remoteJid": "51987654321@s.whatsapp.net",
-                "fromMe": False,
-                "id": "MSG_MOCK_123456",
-            },
-            "message": {"conversation": "remind me to turn in compilers lab Friday 18:00"},
-            "pushName": "Student Test",
-        },
-    }
-    response = client.post(
-        "/api/v1/webhooks/whatsapp",
-        json=payload,
-        headers={"apikey": "test_evolution_secret_key"},
-    )
-    assert response.status_code == 200
-    assert response.json()["status"] == "acknowledged"
-```
+The 1,000-user continuous harness exercises authenticated admission and
+unauthenticated rejection through the actual endpoint and isolated Redis.
+See the repository runbook at docs/testing/us09-whatsapp-webhook.md for
+response codes, operational details, and provider source references.
 
----
+## Troubleshooting
 
-## Troubleshooting & Operational Runbook
-
-| Symptom | Probable Cause | Remediation Step |
-| :--- | :--- | :--- |
-| HTTP 401 on Webhook | Mismatched Evolution API Key | Verify `AUTHENTICATION_API_KEY` matches between `.env` and `docker-compose.yml`. |
-| Outbound Send Fails | Evolution container disconnected | Check WhatsApp instance status via `http://localhost:9080/instance/connectionState/campusunsa`. Scan QR if session expired. |
-| Duplicate Responses | Redis deduplication key failure | Ensure Redis is reachable on `redis:6379` and inspect key `msg_dedup:*`. |
-
-Related documentation: [[Home|Home]], [[System Architecture|Overview-of-CampusUNSA-Architecture]], [[Redis Cache and OTP State Machines|Redis-Cache-and-OTP-State-Machines]], [[Backend Tests Guide|Backend-Tests-Guide]].
+- HTTP 401 indicates an absent or mismatched header. The body apikey is ignored.
+- HTTP 503 with WEBHOOK_NOT_CONFIGURED requires setting the inbound secret.
+- HTTP 503 with WEBHOOK_QUEUE_UNAVAILABLE leaves Evolution free to retry.
+- HTTP 413 indicates a body above 256 KiB; keep webhook base64 disabled.
+- Unexpected instances and malformed authenticated messages go to quarantine.
+- Review queue records through controlled tooling without logging credentials
+  or student messages. Verify the FIFO consumer only removes records when its
+  own processing acknowledgment strategy is ready.
