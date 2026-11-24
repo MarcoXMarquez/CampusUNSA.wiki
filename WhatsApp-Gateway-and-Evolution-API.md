@@ -10,6 +10,7 @@ on branch `feature/09-whatsapp-webhook-ingestion`.
 - [Request and data lifecycle](#request-and-data-lifecycle)
 - [Schemas and storage contracts](#schemas-and-storage-contracts)
 - [Gateway configuration and outbound dispatch](#gateway-configuration-and-outbound-dispatch)
+- [US-11 task scheduling and confirmation](#us-11-task-scheduling-and-confirmation)
 - [Testing and verification](#testing-and-verification)
 - [Troubleshooting](#troubleshooting)
 
@@ -21,10 +22,9 @@ normalizes the event, and writes it to Redis before acknowledging receipt.
 Redis admission uses asynchronous I/O, preserving the HTTP response budget without
 performing task extraction or student database lookups inside the request.
 
-The next processing stage can consume the pending list and combine the existing
-NLP parser and academic task services. Creation and WhatsApp confirmation belong
-to US-11. Institutional identity and the existing 300-second OTP pairing remain
-in their own services. See [[NLP Task Parser and LLM Pipelines|NLP-Task-Parser-and-LLM-Pipelines]]
+US-11 consumes the pending list and combines the existing NLP parser with
+academic task storage and WhatsApp confirmation. Institutional identity and the
+existing 300-second OTP pairing remain in their own services. See [[NLP Task Parser and LLM Pipelines|NLP-Task-Parser-and-LLM-Pipelines]]
 and [[Redis Cache and OTP State Machines|Redis-Cache-and-OTP-State-Machines]].
 
 ## Layered anatomy
@@ -49,7 +49,7 @@ sequenceDiagram
     participant API as FastAPI webhook
     participant Producer as Async producer
     participant Redis as Redis 7
-    participant Worker as Future processing worker
+    participant Worker as Task scheduling worker
     Evolution->>API: POST message with apikey header
     alt Invalid or missing authentication
         API-->>Evolution: HTTP 401
@@ -68,7 +68,7 @@ sequenceDiagram
             API-->>Evolution: HTTP 200 acknowledgment
         end
     end
-    Worker->>Redis: BRPOP pending list when implemented in US-11
+    Worker->>Redis: Claim the pending event in US-11
 ```
 
 ## Schemas and storage contracts
@@ -112,6 +112,53 @@ Outbound messaging continues through EvolutionWhatsAppGateway.send_text. It
 uses the configured gateway base URL and instance, the management apikey, and a
 10-second HTTP timeout. Its payload contains number and text. Webhook ingestion
 does not dispatch outbound messages or run the 300-second phone pairing flow.
+
+## US-11 task scheduling and confirmation
+
+US-11 connects the webhook queue, WhatsApp identity binding, NLP parser, and
+academic board. The adapter extracts text from a direct delivery and resolves
+an active student by the verified phone number. The stored assignment belongs
+to that student's UUID, which identifies the record containing the CUI.
+PostgreSQL remains the source of truth for board ownership.
+
+| Component | Contract |
+| --- | --- |
+| WhatsApp task worker | Atomically reserves pending events in Redis, retries expired jobs, and quarantines exhausted jobs. |
+| TaskService.create_from_whatsapp | Reuses the structured parser, rechecks student ownership, and creates a single assignment per message. |
+| Evolution adapter | Sends Task scheduled: Compilers Lab due Oct 16, 18:00 for the acceptance example in America/Lima. |
+| ClassroomAssignment | Holds origin whatsapp, the reported course label, and a verified enrollment when matched. |
+| Academic Board | Reads the student-owned assignment, shows its WhatsApp origin, and refreshes while visible. |
+
+```mermaid
+sequenceDiagram
+    participant W as Task Worker
+    participant R as Redis
+    participant N as NLP Parser
+    participant P as PostgreSQL
+    participant E as Evolution API
+    participant B as Academic Board
+    W->>R: Claim next event with visibility deadline
+    W->>P: Resolve verified phone to student
+    W->>N: Parse student text, reference time and courses
+    W->>P: Recheck identity and flush pending assignment
+    W->>E: Send confirmation
+    alt Dispatch accepted
+        E-->>W: HTTP 200 or 201
+        W->>P: Commit the assignment
+        W->>R: Acknowledge event
+        B->>P: List student-owned assignments via the API
+    else Dispatch failed
+        W->>P: Roll back the insert
+        W->>R: Schedule a retry
+    end
+```
+
+Configure both Evolution keys and the Evolution URL on the backend before
+enabling the consumer. Apply Alembic migrations before rollout. To verify the
+integration, run the backend WhatsApp task and worker tests with disposable
+PostgreSQL and Redis instances. The outbound HTTP request is simulated in CI.
+The independent systems can repeat a confirmation if Evolution accepts the
+send before PostgreSQL loses the commit acknowledgment.
 
 ## Testing and verification
 
