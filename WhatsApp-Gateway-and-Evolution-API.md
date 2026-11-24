@@ -113,6 +113,10 @@ uses the configured gateway base URL and instance, the management apikey, and a
 10-second HTTP timeout. Its payload contains number and text. Webhook ingestion
 does not dispatch outbound messages or run the 300-second phone pairing flow.
 
+In the shared deployment, task confirmation and [[secretarial resolution notices|Secretarial-Helpdesk-and-Ticketing]] share the configured gateway. Only task intake needs the inbound webhook key. Run the CampusUNSA migration to the single head before starting the workers.
+
+Compose stores Evolution's Prisma tables in the `evolution` schema by default. Installations with an existing gateway initialized in the shared `public` schema must set `EVOLUTION_DATABASE_SCHEMA=public` before recreating the service to preserve its linked WhatsApp instance.
+
 ## US-11 task scheduling and confirmation
 
 US-11 connects the webhook queue, WhatsApp identity binding, NLP parser, and

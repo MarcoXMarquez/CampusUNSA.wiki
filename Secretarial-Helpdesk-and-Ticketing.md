@@ -74,6 +74,8 @@ sequenceDiagram
 | `TicketAuditEvent` | Append-only history | `backend/app/models/ticket.py` | Ticket, actor, previous and new state, timestamp and ordinal. PostgreSQL rejects update, delete and truncate. |
 | `TicketNotification` | Portal notice and WhatsApp job | `backend/app/models/ticket.py` | Unique ticket ID, student ID, read timestamp, delivery timestamp, attempts and next attempt. |
 
+The combined backend starts the ticket and task workers independently and shares a single outbound Evolution gateway. Alembic revision `j67a2b3c4d5e` joins both migration histories before worker startup. See [[gateway configuration|WhatsApp-Gateway-and-Evolution-API]] for schema settings and how to retain existing Evolution sessions.
+
 ## Testing & Quality Verification
 
 Run from the repository root against the local Docker environment.
