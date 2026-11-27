@@ -20,6 +20,7 @@
 
 **Academic Hub & Synchronization**
   * [[Google Classroom Sync Service|Google-Classroom-Sync-Service]]
+  * [[Study Tools and Calendar|Study-Tools-and-Calendar]]
 
 **Student Guidance & Support**
   * [[Secretarial Helpdesk and Ticketing|Secretarial-Helpdesk-and-Ticketing]]
