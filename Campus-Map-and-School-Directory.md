@@ -44,6 +44,8 @@ sequenceDiagram
 
 ## Testing and Quality Verification
 
+[Release PR #133](https://github.com/MarcoXMarquez/CampusUNSA/pull/133) shipped the three-campus map and school directory to `main`. [The merged release CI](https://github.com/MarcoXMarquez/CampusUNSA/actions/runs/46286184200) passed frontend tests, TypeScript and the browser checks.
+
 ```bash
 npm --prefix frontend run test -- src/components/views/campus/CampusDirectory.test.tsx
 node scripts/verify-ui-directives.mjs
