@@ -46,6 +46,7 @@
   * [[Administrative Procedures Guide|Administrative-Procedures-Guide]]
   * [[Official Regulations|Official-Regulations]]
   * [[Lost and Found|Lost-and-Found]]
+  * [[Hugo Knowledge Assistant|Hugo-Knowledge-Assistant]]
 
 **Testing & Quality Gates**
   * [[Backend Tests Guide|Backend-Tests-Guide]]
