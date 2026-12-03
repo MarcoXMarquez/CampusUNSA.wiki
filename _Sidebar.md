@@ -12,6 +12,7 @@
   * [[Home|Home]]
   * [[Contributing to CampusUNSA|Contributing-to-CampusUNSA]]
   * [[Code of Conduct|Code-of-Conduct]]
+  * [[Hybrid Onboarding and Sign In|Hybrid-Onboarding-and-Sign-In]]
 
 **Codebase Architecture**
   * [[Overview of CampusUNSA Architecture|Overview-of-CampusUNSA-Architecture]]
@@ -25,6 +26,7 @@
 **Security & Identity**
   * [[Auth and Institutional SSO|Auth-and-Institutional-SSO]]
   * [[Role Based Access Control RBAC|Role-Based-Access-Control-RBAC]]
+  * [[Security and Reliability Audit|Security-and-Reliability-Audit]]
 
 **Academic Hub & Synchronization**
   * [[Google Classroom Sync Service|Google-Classroom-Sync-Service]]
