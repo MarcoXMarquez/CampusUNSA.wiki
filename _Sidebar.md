@@ -42,6 +42,7 @@
   * [[WhatsApp Gateway and Evolution API|WhatsApp-Gateway-and-Evolution-API]]
   * [[NLP Task Parser and LLM Pipelines|NLP-Task-Parser-and-LLM-Pipelines]]
   * [[Redis Cache and OTP State Machines|Redis-Cache-and-OTP-State-Machines]]
+  * [[Task Bots and Deadline Reminders|Task-Bots-and-Deadline-Reminders]]
 
 **Student Guidance & Support**
   * [[Secretarial Helpdesk and Ticketing|Secretarial-Helpdesk-and-Ticketing]]
