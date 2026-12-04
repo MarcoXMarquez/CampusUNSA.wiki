@@ -22,6 +22,7 @@
   * [[Frontend Architecture and PWA|Frontend-Architecture-and-PWA]]
   * [[User Story 115 Feature|User-Story-115-Feature]]
   * [[User Story 119 Feature|User-Story-119-Feature]]
+  * [[Interface Motion and Dock Navigation|Interface-Motion-and-Dock-Navigation]]
 
 **Security & Identity**
   * [[Auth and Institutional SSO|Auth-and-Institutional-SSO]]
