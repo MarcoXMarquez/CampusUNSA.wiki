@@ -227,3 +227,12 @@ docker compose exec backend ruff check app/services/dutic_sync.py app/api/v1/dut
 * [[Academic Task Board Architecture|Academic-Task-Board-Architecture]] — Urgency-coded board visualizing aggregated assignments.
 * [[Overview of CampusUNSA Architecture|Overview-of-CampusUNSA-Architecture]] — Monolithic architecture and database models.
 * [[Backend Tests Guide|Backend-Tests-Guide]] — Comprehensive test suite standards.
+
+
+---
+
+## Current-Year Filter and Periodic Scheduled Sync (#165)
+
+* **Current-Year Filtering (`backend/app/services/academic/year_filter.py`):** `dutic_ical.py` filters ingested Moodle iCal events against the active `America/Lima` calendar year so historical semesters do not clutter the current academic board.
+* **Periodic Background Refresh (`backend/app/services/jobs/academic_sync_dispatch.py`):** Tracks per-student `last_moodle_sync_at` (Alembic revision `k83a2b3c4d5e_add_last_moodle_sync_at.py`) so Supabase `pg_cron` (`POST /api/v1/internal/jobs/sync-academic`) and `useAutoAcademicSync.ts` refresh stale DUTIC iCal subscriptions automatically.
+* **Related Guide:** [[Google Classroom Sync Service|Google-Classroom-Sync-Service]]

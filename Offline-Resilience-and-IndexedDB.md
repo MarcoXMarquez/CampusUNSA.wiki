@@ -1,119 +1,93 @@
-# Offline-First PWA Resilience
+# Offline Resilience and IndexedDB
 
 ## Table of Contents
-* [Overview & Architectural Context](#overview--architectural-context)
-* [Anatomy of the Service (Layered Architecture)](#anatomy-of-the-service-layered-architecture)
-* [Request & Data Lifecycle](#request--data-lifecycle)
-* [Schemas & Models Reference](#schemas--models-reference)
-* [Testing & Quality Verification](#testing--quality-verification)
-* [Common Issues & Troubleshooting](#common-issues--troubleshooting)
+* [Overview and Architectural Context](#overview-and-architectural-context)
+* [Service Worker Caching Strategy](#service-worker-caching-strategy)
+* [IndexedDB Persistence and Offline Fast-Path](#indexeddb-persistence-and-offline-fast-path)
+* [Offline Data Flow](#offline-data-flow)
+* [Integration with Periodic Sync and Web Push](#integration-with-periodic-sync-and-web-push)
+* [Testing and Quality Verification](#testing-and-quality-verification)
 
 ---
 
-## Overview & Architectural Context
+## Overview and Architectural Context
 
-Architectural and operational specification for Offline-First PWA Resilience, implemented in fulfillment of User Story #8.
+Concrete academic buildings across UNSA frequently block mobile carrier signals. CampusUNSA implements an offline-first PWA architecture (`#7`, PR `#104`, PR `#105`) guaranteeing sub-500ms access to tasks, weekly class schedules, next-class countdowns, and university procedure guides even with zero network connectivity.
 
-* **Target Functional Domain:** Architecture And Core
+* **Target Functional Domain:** Codebase Architecture (`architecture_and_core`)
 * **Primary Source Files:**
-  * Router / Controller: [backend/app/api/v1/...](backend/app/api/v1/)
-  * Service / Business Logic: [backend/app/services/...](backend/app/services/)
-  * Persistence / Models: [backend/app/models/...](backend/app/models/)
-* **Associated Issues:** Issue #8
+  * Service Worker: `frontend/public/sw.js`
+  * Offline Cache & IndexedDB Store: `frontend/src/lib/offline-cache.ts`, `frontend/src/hooks/useCampusSession.ts`
+  * Background Sync Hook: `frontend/src/hooks/useAutoAcademicSync.ts`
+  * Web Push Integration: `frontend/src/hooks/useWebPush.ts`
+* **Associated Issues:** Issue `#7` (PRs `#104`, `#105`), Issue `#167` (PR `#168`)
+* **Related Guides:** [[Frontend Architecture and PWA|Frontend-Architecture-and-PWA]], [[Native PWA Web Push Notifications|Native-PWA-Web-Push-Notifications]]
 
 ---
 
-## Anatomy of the Service (Layered Architecture)
+## Service Worker Caching Strategy
 
-Following the standard Oppia web server layered architecture, Offline-First PWA Resilience strictly segregates responsibilities across three isolated tiers:
-
-```
-+-----------------------------------------------------------------------------------+
-| 1. Controller Layer (FastAPI APIRouter)                                           |
-|    - Endpoint registration, JWT claim verification, Pydantic input validation     |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 2. Domain Service Layer (Pure Business Logic)                                     |
-|    - Idempotent transformations, algorithmic calculations, external adapters      |
-+-----------------------------------------+-----------------------------------------+
-                                          |
-                                          v
-+-----------------------------------------------------------------------------------+
-| 3. Storage Layer (SQLAlchemy 2.0 / PostgreSQL / Redis)                            |
-|    - Declarative ORM models, transaction lifecycle, Redis TTL caches              |
-+-----------------------------------------------------------------------------------+
-```
+`frontend/public/sw.js` manages three distinct operational concerns:
+1. **App Shell & Static Asset Precaching:** Serves core Next.js routes, icons, and bundled styles offline without depending on any external font CDNs.
+2. **Offline Navigator Fast-Path (`#105`):** Immediately resolves navigation requests from cache when the browser reports offline state, avoiding hung network timeouts and keeping hydration within CI performance budgets.
+3. **W3C Web Push Listeners (`#167`):** Handles background `push` events to display native deadline notifications and `notificationclick` events to focus or open the CampusUNSA PWA window. See [[Native PWA Web Push Notifications|Native-PWA-Web-Push-Notifications]].
 
 ---
 
-## Request & Data Lifecycle
+## IndexedDB Persistence and Offline Fast-Path
 
-The following sequence diagram models the end-to-end lifecycle when a client triggers this service:
+* Student tasks, enrolled courses, weekly schedule blocks, and session metadata are persisted locally in IndexedDB whenever API fetches succeed.
+* When connectivity drops, the UI renders cached IndexedDB records immediately and surfaces a non-blocking offline status banner (`"Sin conexion · mostrando datos guardados"`) without clearing loaded state.
+* Optimistic UI mutations (such as task completion toggles) reconcile cleanly once connectivity returns.
+
+---
+
+## Offline Data Flow
 
 ```mermaid
 ---
-title: Offline-First PWA Resilience Request Flow
+title: CampusUNSA Offline-First Hydration and Cache Reconciliation
 ---
 sequenceDiagram
     autonumber
-    actor Client as PWA / WhatsApp User
-    participant Router as FastAPI Router
-    participant Service as Domain Service
-    participant Cache as Redis 7 Cache
-    participant DB as PostgreSQL 16
-    
-    Client->>Router: GET / POST /api/v1/offline
-    Note over Router: Pydantic input schema validation
-    Router->>Service: Execute business operation
-    opt Check Cache / Rate Limit
-        Service->>Cache: Query session / TTL key
-        Cache-->>Service: Return state
+    actor Student as UNSA Student
+    participant PWA as Next.js 14 PWA
+    participant SW as Service Worker (sw.js)
+    participant IDB as IndexedDB Cache
+    participant API as FastAPI Backend
+
+    Student->>PWA: Launch CampusUNSA
+    PWA->>IDB: Read cached tasks, courses, and schedule
+    IDB-->>PWA: Return snapshot (< 500ms)
+    PWA-->>Student: Render academic board immediately
+
+    alt Network Offline
+        PWA-->>Student: Display non-blocking offline banner
+    else Network Online
+        PWA->>SW: Fetch fresh /api/v1/tasks & /api/v1/schedule
+        SW->>API: Authenticated HTTPS GET
+        API-->>SW: Fresh JSON payload
+        SW-->>PWA: Deliver updated state
+        PWA->>IDB: Persist refreshed snapshot
+        PWA-->>Student: Reconcile UI seamlessly
     end
-    Service->>DB: Execute query / upsert transaction
-    DB-->>Service: Commit & return entities
-    Service-->>Router: Return domain response model
-    Router-->>Client: HTTP 200 OK (JSON payload)
 ```
 
 ---
 
-## Schemas & Models Reference
+## Integration with Periodic Sync and Web Push
 
-### Key Input and Output Models
-| Model Name | Role | File Location | Key Attributes |
-| :--- | :--- | :--- | :--- |
-| RequestSchema | Input | `backend/app/schemas/` | Validated Pydantic v2 model |
-| EntityModel | Persistence | `backend/app/models/` | SQLAlchemy 2.0 mapped model |
+* **Client-Assisted Sync (`useAutoAcademicSync.ts`):** When the student returns online and opens the PWA, the hook checks staleness timestamps and triggers lightweight background refreshes for Classroom and DUTIC feeds without blocking navigation.
+* **Server-Initiated Alerts:** Even when the PWA is closed, Supabase `pg_cron` dispatches encrypted Web Push notifications directly to the service worker for 24h, 1h, and 15m deadline thresholds.
 
 ---
 
-## Testing & Quality Verification
-
-To verify the integrity of this module without side-effects, run the isolated test suite inside the containerized environment:
+## Testing and Quality Verification
 
 ```bash
-# Run isolated Pytest suite for this module
-docker compose exec backend python -m pytest backend/tests/ -v --cov=app
+# Run frontend offline cache, session, and auto-sync unit tests
+docker compose exec frontend npx vitest run src/hooks/useAutoAcademicSync.test.ts
 
-# Validate PEP8 compliance and linting
-docker compose exec backend ruff check backend/app/api/v1/... backend/app/services/...
+# Run full frontend test suite
+docker compose exec frontend npm run test
 ```
-
-### Expected Quality Assertions:
-1. Test coverage must meet or exceed the repository threshold of **80%**.
-2. Zero emojis in docstrings, test case descriptions, or responses.
-3. Strict type annotations on all service functions.
-
----
-
-## Common Issues & Troubleshooting
-
-> [!NOTE]
-> Operational tips and failure resolution runbook.
-
-* **Issue 1:** Domain mismatch on external credentials.
-  * *Resolution:* Ensure email ends with `@unsa.edu.pe`.
-* **Issue 2:** Redis cache key expired.
-  * *Resolution:* Refresh request to generate a new 300s TTL token.
