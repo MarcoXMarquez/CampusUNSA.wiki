@@ -8,6 +8,7 @@
 * [Component Test Suite Taxonomy](#component-test-suite-taxonomy)
 * [Testing Patterns & Mocking Strategies](#testing-patterns--mocking-strategies)
 * [Actionable Testing Runbook](#actionable-testing-runbook)
+* [Black-Box Browser Tests](#black-box-browser-tests)
 * [Quality Gates & TypeScript Verification](#quality-gates--typescript-verification)
 * [Troubleshooting & Common Failure Modes](#troubleshooting--common-failure-modes)
 * [Related Documentation](#related-documentation)
@@ -215,6 +216,24 @@ docker compose exec frontend npx tsc --noEmit
 ```
 
 ---
+
+## Black-Box Browser Tests
+
+The Playwright black-box specs exercise student access, personal tasks, the weekly schedule, and offline recovery against a local CampusUNSA backend. The access checks for a new visitor can run without a configured student.
+
+| Environment variable | Test prerequisite |
+| --- | --- |
+| CAMPUSUNSA_E2E_STUDENT | Username or institutional email of a provisioned QA student |
+| CAMPUSUNSA_E2E_PASSWORD | Password for the QA student |
+| CAMPUSUNSA_E2E_SCHEDULE_ROOM | Visible room name in that student's seeded weekly schedule |
+
+Run the specs against a disposable backend. The task tests create records under the QA student, and the schedule test is skipped when its expected room is unset. Keep all test credentials out of Git.
+
+```bash
+npm --prefix frontend run test:e2e -- e2e/black-box-access.spec.ts e2e/black-box-academic.spec.ts
+```
+
+The default Playwright configuration checks 360 px and 768 px viewports in light and dark mode. Google OAuth and live Classroom and Moodle integrations require separate environments.
 
 ## Quality Gates & TypeScript Verification
 
